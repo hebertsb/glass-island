@@ -3618,6 +3618,22 @@ export default function App() {
                         {label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className="settings-tab"
+                      style={{
+                        marginLeft: "auto",
+                        background: "linear-gradient(135deg, rgba(245,158,11,0.22), rgba(234,179,8,0.14))",
+                        borderColor: "rgba(250,204,21,0.45)",
+                        color: "#fde68a",
+                      }}
+                      onClick={() => {
+                        void getBridge()?.launch("https://github.com/hebertsb/glass-island");
+                      }}
+                      title="GlassIsland es 100% Open Source — ¡apoya el proyecto dejándole una estrella en GitHub!"
+                    >
+                      ⭐ Apoyar en GitHub
+                    </button>
                   </div>
 
                   {/* SECCIÓN 1: NOVA, VOZ & CEREBRO IA HÍBRIDO */}

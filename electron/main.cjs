@@ -1780,7 +1780,8 @@ app.whenReady().then(() => {
       `- control_media (arg: play_pause|next|prev|vol_up|vol_down|vol_mute)\n` +
       `- set_brightness (level: 10..100)\n` +
       `- start_focus (level: minutos 5..60)\n` +
-      `- add_todo (arg: texto de la tarea)\n` +
+      `- add_todo (arg: texto de la NUEVA tarea a crear — NUNCA usar para marcar/completar una tarea existente)\n` +
+      `- complete_todo (arg: texto, hora o número de una tarea existente a marcar como realizada/completada)\n` +
       `- web_search (arg: búsqueda en Google)\n` +
       `- system_action (arg: screenshot:primary|screenshot:secondary|screenshot:all|lock|downloads|documents|desktop|university|minimize_all|hibernate|sleep)\n` +
       `- chat (si solo es una pregunta conversacional o duda general; no requiere ejecutar tool, solo responder en reply).\n` +

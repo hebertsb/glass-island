@@ -1659,7 +1659,109 @@ export async function executeSubuCommand(
     };
   }
 
-  // 2. Tareas y Notas del día (leer, crear/anotar con alarma horaria opcional, completar)
+  // 2. Tareas y Notas del día (completar por número/texto/hora, crear/anotar con alarma horaria opcional, leer)
+  const findPendingTodoMatch = (hint: string): { idx: number; text: string } | null => {
+    const pending = ctx.todos.filter((t) => !t.done);
+    if (pending.length === 0) return null;
+    const h = norm(hint);
+
+    // 1) Índice explícito ("tarea 1", "la 2", "primera", "última")
+    if (/\b(?:ultima|ultimo)\b/.test(h)) {
+      return { idx: pending.length, text: pending[pending.length - 1].text };
+    }
+    const numMap: Record<string, number> = {
+      uno: 1, una: 1, primera: 1, primero: 1,
+      dos: 2, segunda: 2, segundo: 2,
+      tres: 3, tercera: 3, tercero: 3,
+      cuatro: 4, cuarta: 4, cuarto: 4,
+      cinco: 5, quinta: 5, quinto: 5,
+    };
+    const explicitNum = h.match(/\btarea\s+(?:numero\s+)?(\d+|uno|una|primera|primero|dos|segunda|segundo|tres|tercera|tercero|cuatro|cuarta|cuarto|cinco|quinta|quinto)\b/);
+    if (explicitNum) {
+      const n = numMap[explicitNum[1]] ?? Number(explicitNum[1]);
+      if (n >= 1 && n <= pending.length) return { idx: n, text: pending[n - 1].text };
+    }
+
+    // 2) Hora hablada ("6 de la tarde" -> "18:00", "8 de la noche" -> "20:00", "18:00")
+    let targetTime = "";
+    const tm = h.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|de la manana|de la tarde|de la noche|hrs|horas)?\b/);
+    if (tm && (tm[2] || tm[3])) {
+      let hr = Number(tm[1]);
+      const mn = tm[2] ? Number(tm[2]) : 0;
+      const per = tm[3] || "";
+      if ((per.includes("tarde") || per.includes("noche") || per === "pm") && hr < 12) hr += 12;
+      if ((per.includes("manana") || per === "am") && hr === 12) hr = 0;
+      targetTime = `${String(hr).padStart(2, "0")}:${String(mn).padStart(2, "0")}`;
+    }
+
+    // 3) Tokens significativos del nombre de la tarea
+    const STOP = new Set([
+      "quiero", "que", "la", "las", "el", "los", "un", "una", "de", "del", "a", "al", "en", "por", "favor",
+      "como", "ya", "esta", "este", "esa", "ese", "mi", "mis", "me", "lo", "le", "se", "con", "para",
+      "marca", "marcar", "marcame", "marcala", "marcalo", "marques", "marque", "completa", "completar",
+      "completame", "completada", "completado", "termina", "terminar", "termine", "terminada", "terminado",
+      "tacha", "tachar", "tachame", "realizada", "realizado", "hecha", "hecho", "lista", "listo",
+      "cumplida", "cumplido", "check", "tarea", "tareas", "pendiente", "pendientes", "recordatorio",
+      "tarde", "noche", "manana", "horas", "hrs", "am", "pm",
+    ]);
+    const tokens = h
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 2 && !STOP.has(w) && !/^\d+$/.test(w));
+
+    let bestIdx = -1;
+    let bestScore = 0;
+    pending.forEach((t, i) => {
+      const tn = norm(t.text);
+      let score = 0;
+      if (targetTime && tn.includes(targetTime)) score += 6;
+      for (const tok of tokens) {
+        if (tn.includes(tok)) score += 3;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i + 1;
+      }
+    });
+
+    if (bestIdx > 0 && bestScore >= 3) {
+      return { idx: bestIdx, text: pending[bestIdx - 1].text };
+    }
+    return null;
+  };
+
+  // 2a. Marcar tarea como realizada / completada (por número, texto o hora hablada — ANTES de add_todo y LLM)
+  const isCompleteIntent =
+    /\b(?:completa|completame|completar|completada|completado|termina|termine|terminada|terminado|marca|marcar|marcame|marcala|marcalo|marques|marque|tacha|tachame|tachar|realizada|realizado|hecha|hecho|cumplida|cumplido)\b/.test(
+      q,
+    ) &&
+    (/\b(?:tarea|pendiente|recordatorio)\b/.test(q) ||
+      /^(?:completa|completame|termina|ya\s+termine|marca|marcame|marcala|tacha|tachame)\b/.test(q)) &&
+    !/^(?:crea|creame|agrega|agregame|anota|anotame|nueva|nuevo)\b/.test(q);
+
+  if (isCompleteIntent) {
+    const hit = findPendingTodoMatch(q);
+    if (hit) {
+      const ok = ctx.completeTodo(hit.idx);
+      ctx.setActiveTab?.("notes");
+      if (ok) {
+        const reply = `¡Listo, ${boss}! Marqué "${hit.text}" como realizada.`;
+        pushContextTurn("assistant", reply, "tasks", hit.text);
+        return { ok: true, reply };
+      }
+    }
+    const pending = ctx.todos.filter((t) => !t.done);
+    if (pending.length === 0) {
+      return { ok: true, reply: `No tienes tareas pendientes por marcar, ${boss}. ¡Todo está al día!` };
+    }
+    return {
+      ok: false,
+      reply: `No encontré esa tarea pendiente, ${boss}. Tienes ${pending.length} pendientes: ${pending
+        .slice(0, 3)
+        .map((t, i) => `${i + 1}, ${t.text}`)
+        .join("; ")}.`,
+    };
+  }
+
   const addTaskMatch = q.match(
     /^(?:anota|anotame|agrega|agregame|aniade|apunta|apuntame|crea|creame|haz|hazme|guarda|guardame|pon|ponme|poneme|nueva|nuevo)\s+(?:una\s+|un\s+|la\s+|el\s+|en\s+mis\s+)?(?:nueva\s+|nuevo\s+|otra\s+|otro\s+)?(?:tarea|nota|pendiente|recordatorio)s?\b\s*(?:de\s+|para\s+|que\s+diga\s+|llamada\s+|con\s+titulo\s+)?(.*)$/,
   );
@@ -2317,6 +2419,14 @@ export async function executeSubuCommand(
           ctx.startFocus(typeof act.level === "number" ? act.level : undefined);
         } else if (t === "add_todo" && a) {
           ctx.addTodo(a);
+        } else if (t === "complete_todo" && a) {
+          const hit = findPendingTodoMatch(a) || findPendingTodoMatch(original);
+          if (hit) {
+            ctx.completeTodo(hit.idx);
+            ctx.setActiveTab?.("notes");
+          } else {
+            failedObservations.push(`no encontré la tarea "${a}" para marcarla como realizada`);
+          }
         } else if (t === "web_search" && a) {
           await api.launch(`https://www.google.com/search?q=${encodeURIComponent(a)}`);
         } else if (t === "system_action" && a) {

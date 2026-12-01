@@ -8,8 +8,11 @@
 [![Electron](https://img.shields.io/badge/Electron-Transparent%20UI-47848F?style=for-the-badge&logo=electron)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/React%2019-TypeScript-61DAFB?style=for-the-badge&logo=react)](https://react.dev/)
 [![Ollama](https://img.shields.io/badge/Ollama-Qwen2.5--7B%20Local-111827?style=for-the-badge)](https://ollama.com/)
+[![GitHub Stars](https://img.shields.io/github/stars/hebertsb/glass-island?style=for-the-badge&logo=github&color=f59e0b&label=Apoya%20con%20una%20%E2%AD%90)](https://github.com/hebertsb/glass-island/stargazers)
 
-[✨ Probar Demo Interactiva Online](https://hebertsb.github.io/glass-island/) · [🧠 Ver Arquitectura de N.O.V.A.](./ARQUITECTURA_NOVA.md)
+[✨ Probar Demo Interactiva Online](https://hebertsb.github.io/glass-island/) · [🧠 Ver Arquitectura de N.O.V.A.](./ARQUITECTURA_NOVA.md) · [⭐ Apoyar con una Estrella](https://github.com/hebertsb/glass-island)
+
+> ⭐ **GlassIsland es 100% gratuito y Open Source.** Si te gustó o te resultó útil, **¡apoya el proyecto dejándole una estrella (★ Star) arriba en GitHub!** Nos ayuda muchísimo a seguir mejorándolo.
 
 </div>
 
