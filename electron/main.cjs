@@ -131,7 +131,13 @@ function ensureVoiceDaemon() {
     voiceProc = spawn(pyExe, ["-u", VOICE_DAEMON_PY], {
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1",
+        OMP_NUM_THREADS: "4",
+        ONNXRUNTIME_NUM_THREADS: "4",
+      },
     });
   } catch {
     voiceProc = null;

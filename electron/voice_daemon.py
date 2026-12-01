@@ -17,6 +17,10 @@ import io
 import json
 import os
 import re
+
+# Evita contención de hilos en ONNX Runtime CPU (acelera Kokoro-82M ~20x en arranque)
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("ONNXRUNTIME_NUM_THREADS", "4")
 import sys
 import threading
 import time

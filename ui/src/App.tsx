@@ -622,6 +622,7 @@ export default function App() {
   const collapseTimerRef = useRef<number | null>(null);
   const expandTimerRef = useRef<number | null>(null);
 
+  const configHydratedRef = useRef(false);
   useEffect(() => {
     const loadFromBridge = () => {
       const api = getBridge();
@@ -635,8 +636,11 @@ export default function App() {
             }
             setConfig((prev) => ({ ...prev, ...saved }));
           }
+          configHydratedRef.current = true;
         })
-        .catch(() => {});
+        .catch(() => {
+          configHydratedRef.current = true;
+        });
       api
         .get_brightness()
         .then((b) => setBrightness(b))
@@ -652,6 +656,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!configHydratedRef.current && getBridge()) return;
     try {
       localStorage.setItem("glassisland.config.v2", JSON.stringify(config));
     } catch {
@@ -1081,7 +1086,7 @@ export default function App() {
           void speakAsSubu(
             alertMsg,
             configRef.current.voiceEnabled !== false,
-            configRef.current.voiceName || "en-US-EmmaMultilingualNeural",
+            configRef.current.voiceName || "es-MX-JorgeNeural",
             () => setSpeaking(true),
             () => setSpeaking(false),
             configRef.current.geminiApiKey || "",
@@ -1417,7 +1422,7 @@ export default function App() {
           void speakAsSubu(
             alertMsg,
             configRef.current.voiceEnabled !== false,
-            configRef.current.voiceName || "en-US-EmmaMultilingualNeural",
+            configRef.current.voiceName || "es-MX-JorgeNeural",
             () => setSpeaking(true),
             () => setSpeaking(false),
             configRef.current.geminiApiKey || "",
