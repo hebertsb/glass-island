@@ -1453,18 +1453,23 @@ export async function executeSubuCommand(
   }
 
   // 1h) CONECTAR / DESCONECTAR CELULAR POR WI-FI (GlassDrop genérico Android/iOS)
-  if (q.includes("desconecta mi celular") || q.includes("apaga glassdrop") || q.includes("cierra glassdrop")) {
+  const wantsDisconnectPhone =
+    /\b(desconect\w*|desvincul\w*|apag\w*|cierr\w*|cerrar|deten\w*|desactiv\w*)\b.*\b(celular|telefono|movil|iphone|android|glassdrop)\b/.test(q) ||
+    /\b(apaga|cierra|desactiva|deten)\s+(?:el\s+)?glassdrop\b/.test(q);
+  if (wantsDisconnectPhone) {
     await api?.glassdrop_stop?.().catch(() => {});
     ctx.setGlassDropUrl?.(null);
-    return { ok: true, reply: `Listo, ${boss}. Cerré la conexión Wi-Fi de GlassDrop.` };
+    const reply = `Listo, ${boss}. Cerré la conexión Wi-Fi de GlassDrop.`;
+    pushContextTurn("assistant", reply, "disconnect_phone");
+    return { ok: true, reply };
   }
-  if (
-    q.includes("conecta mi celular") ||
-    q.includes("conectar celular") ||
-    q.includes("pasar archivo al celular") ||
-    q.includes("enviar al celular") ||
-    q.includes("glassdrop")
-  ) {
+  const wantsConnectPhone =
+    /\b(conect\w*|vincul\w*|enlaz\w*|sincroniz\w*|emparej\w*|activ\w*|abr\w*|mostr\w*|us\w*)\b.*\b(celular|telefono|movil|iphone|android|glassdrop|qr)\b/.test(q) ||
+    /\b(enviar|mandar|pasar|transferir|compartir|subir|recibir|traer|bajar)\b.*\b(celular|telefono|movil|iphone|android)\b/.test(q) ||
+    /\b(celular|telefono|movil)\b.*\b(enviar|mandar|pasar|transferir|compartir|recibir|archivo|archivos|foto|fotos|qr|wifi)\b/.test(q) ||
+    /\b(enviar|recibir)\s*(?:\/|o|y)\s*(recibir|enviar)\b/.test(q) ||
+    q.includes("glassdrop");
+  if (wantsConnectPhone) {
     ctx.setActiveTab?.("shelf");
     const res = await api?.glassdrop_start?.().catch(() => null);
     if (res?.running && res.url) {
@@ -2295,6 +2300,25 @@ export async function executeSubuCommand(
       const res = await executeNovaTool("play_music", songArg, ctx);
       pushContextTurn("assistant", res.reply, "play_music", songArg);
       return res;
+    }
+    if (treePred.intent === "glassdrop") {
+      ctx.setActiveTab?.("shelf");
+      const res = await api?.glassdrop_start?.().catch(() => null);
+      if (res?.running && res.url) {
+        ctx.setGlassDropUrl?.(res.url);
+      }
+      const reply = res?.running
+        ? `Listo, ${boss}. Activé GlassDrop en el Estante. Escanea el código QR con tu celular para enviar o recibir archivos.`
+        : "Abrí el Estante. Pulsa Enviar / Recibir para mostrar el código QR Wi-Fi.";
+      pushContextTurn("assistant", reply, "glassdrop");
+      return { ok: true, reply, keepOpen: true };
+    }
+    if (treePred.intent === "disconnect_phone") {
+      await api?.glassdrop_stop?.().catch(() => {});
+      ctx.setGlassDropUrl?.(null);
+      const reply = `Listo, ${boss}. Cerré la conexión Wi-Fi de GlassDrop.`;
+      pushContextTurn("assistant", reply, "disconnect_phone");
+      return { ok: true, reply };
     }
   }
 

@@ -199,7 +199,9 @@ export type TreeIntent =
   | "time"
   | "tasks_list"
   | "media_control"
-  | "system_status";
+  | "system_status"
+  | "glassdrop"
+  | "disconnect_phone";
 
 interface TrainingSample {
   text: string;

@@ -61,6 +61,17 @@
     { "text": "va a llover manana", "intent": "weather" },
     { "text": "como esta la bateria ram y disco", "intent": "system_status" },
     { "text": "busca en google como funciona react", "intent": "web_search" },
-    { "text": "investiga que es arquitectura hexagonal", "intent": "web_search" }
+    { "text": "investiga que es arquitectura hexagonal", "intent": "web_search" },
+    { "text": "quiero conectar mi celular", "intent": "glassdrop" },
+    { "text": "conecta mi celular para enviar archivos", "intent": "glassdrop" },
+    { "text": "conectar telefono por wifi", "intent": "glassdrop" },
+    { "text": "quiero pasar archivos a mi celular", "intent": "glassdrop" },
+    { "text": "enviar y recibir archivos del celular", "intent": "glassdrop" },
+    { "text": "recibir fotos desde mi telefono", "intent": "glassdrop" },
+    { "text": "vincular mi celular con codigo qr", "intent": "glassdrop" },
+    { "text": "abre glassdrop para transferir archivos", "intent": "glassdrop" },
+    { "text": "desconectar mi celular", "intent": "disconnect_phone" },
+    { "text": "cierra la conexion wifi del celular", "intent": "disconnect_phone" },
+    { "text": "apaga glassdrop", "intent": "disconnect_phone" }
   ]
 }

@@ -1,4 +1,5 @@
 // GlassDrop: servidor Wi-Fi local bidireccional (Laptop <-> Celular) sin apps externas ni internet
+const { execFile } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
@@ -357,6 +358,64 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
   let ip = "127.0.0.1";
   let lastDevice = "";
   const downloadDir = path.join(os.homedir(), "Downloads", "GlassDrop");
+  let quickAccessPinned = false;
+
+  /**
+   * Mantiene `Downloads\GlassDrop` siempre en la primera fila de Descargas ("Hoy"):
+   * Windows no actualiza la fecha de la carpeta padre cuando se guarda un archivo
+   * en una subcarpeta (`Imagenes/`, `Documentos/`, etc.), así que actualizamos su
+   * `mtime` al arrancar, al recibir archivos y al abrirla.
+   */
+  function touchDownloadDir() {
+    try {
+      fs.mkdirSync(downloadDir, { recursive: true });
+      try {
+        const now = new Date();
+        fs.utimesSync(downloadDir, now, now);
+      } catch {
+        // En Windows, si el Explorador tiene abierta la carpeta, `utimesSync`
+        // puede dar EBUSY; crear y borrar un marcador efímero dentro actualiza
+        // la fecha de modificación de `GlassDrop` al instante sin errores.
+        const marker = path.join(downloadDir, `.glassdrop_top_${Date.now()}.tmp`);
+        fs.writeFileSync(marker, "");
+        fs.unlinkSync(marker);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Ancla `Downloads\GlassDrop` al Acceso Rápido (barra lateral del Explorador de
+   * Windows) una sola vez de forma silenciosa para tenerla siempre a 1 clic.
+   */
+  function ensurePinnedToQuickAccess() {
+    if (quickAccessPinned || process.platform !== "win32") return;
+    quickAccessPinned = true;
+    try {
+      touchDownloadDir();
+      const psScript = [
+        "$p = $env:GLASSDROP_DIR;",
+        "$shell = New-Object -ComObject Shell.Application;",
+        "$qa = $shell.Namespace('shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}');",
+        "$exists = $false;",
+        "if ($qa) { foreach ($i in $qa.Items()) { if ($i.Path -ieq $p) { $exists = $true; break } } };",
+        "if (-not $exists) { $ns = $shell.Namespace($p); if ($ns) { $ns.Self.InvokeVerb('pintohome') } }",
+      ].join(" ");
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript],
+        { env: { ...process.env, GLASSDROP_DIR: downloadDir }, windowsHide: true, timeout: 8000 },
+        () => {},
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  // Al iniciar Glass Island, refresca la fecha de GlassDrop y asegúrala en Acceso rápido
+  touchDownloadDir();
+  ensurePinnedToQuickAccess();
 
   function stop() {
     if (server) {
@@ -378,6 +437,8 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
   }
 
   function start() {
+    touchDownloadDir();
+    ensurePinnedToQuickAccess();
     if (server) {
       return Promise.resolve({ running: true, url: buildPublicUrl(), ip, port, token });
     }
@@ -457,6 +518,7 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
             });
             req.pipe(ws);
             ws.on("finish", () => {
+              touchDownloadDir();
               const finalName = path.basename(dest);
               onFileReceived?.({
                 path: dest,
@@ -522,7 +584,7 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
   }
 
   function getDownloadDir() {
-    fs.mkdirSync(downloadDir, { recursive: true });
+    touchDownloadDir();
     return downloadDir;
   }
 
