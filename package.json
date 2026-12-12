@@ -1,6 +1,6 @@
 {
   "name": "glass-island",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Dynamic Island interactiva para Windows 10/11 con Liquid Glass, Frutiger Aero y Asistente de Voz IA Hibrido (N.O.V.A.)",
   "author": "Hebert Suarez Burgos",
   "main": "electron/main.cjs",
