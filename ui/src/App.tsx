@@ -571,6 +571,19 @@ export default function App() {
   const [displayCount, setDisplayCount] = useState(1);
   const [inFullscreen, setInFullscreen] = useState(false);
   const [glassDropUrl, setGlassDropUrl] = useState<string | null>(null);
+  const [glassDeckUrl, setGlassDeckUrl] = useState<string | null>(null);
+  const [glassDropPin, setGlassDropPin] = useState<string | null>(null);
+  const [glassDropRunning, setGlassDropRunning] = useState(false);
+  const [showMeshPanel, setShowMeshPanel] = useState(false);
+  const [meshPeers, setMeshPeers] = useState<Array<{ id: string; name: string; ip: string; port: number }>>([]);
+  const [meshDiscovered, setMeshDiscovered] = useState<Array<{ id: string; name: string; ip: string; port: number; paired?: boolean }>>([]);
+  const [meshIpInput, setMeshIpInput] = useState("");
+  const [meshPendingPair, setMeshPendingPair] = useState<{ ip: string; port: number; challengeId: string; targetName: string } | null>(null);
+  const [meshPinInput, setMeshPinInput] = useState("");
+  const [claudeHookInstalled, setClaudeHookInstalled] = useState(false);
+  const [qrMode, setQrMode] = useState<"deck" | "drop">("deck");
+  const [showDeckEditor, setShowDeckEditor] = useState(false);
+  const [deckCfg, setDeckCfg] = useState<import("./types").GlassDeckConfig | null>(null);
   const [glassDropToast, setGlassDropToast] = useState<string | null>(null);
   const [glassDropDevice, setGlassDropDevice] = useState<string | null>(null);
   const [lastDropFolder, setLastDropFolder] = useState<string | undefined>(undefined);
@@ -1218,6 +1231,9 @@ export default function App() {
         }
       })
       .catch(() => {});
+    getBridge()?.claude_hook_status?.().then((res) => {
+      if (res) setClaudeHookInstalled(Boolean(res.installed));
+    }).catch(() => {});
   }, [activeTab, expanded]);
 
   // Escucha archivos o texto recibidos desde cualquier celular por Wi-Fi (GlassDrop)
@@ -1230,6 +1246,36 @@ export default function App() {
         setGlassDropDevice(msg.device);
         playWakeChime(configRef.current.hudSounds !== false);
         triggerBurst("happy", 1400);
+      } else if (msg.kind === "paired") {
+        // PIN y QR de un solo uso destruidos tras autorizar este dispositivo
+        setGlassDropPin(null);
+        setGlassDropToast(`🔒 ${msg.device || "Celular"} verificado · QR/PIN destruido`);
+        window.setTimeout(() => setGlassDropToast(null), 5000);
+      } else if (msg.kind === "pin_failed") {
+        setGlassDropToast(`⚠️ PIN incorrecto (${msg.device || msg.ip || "red local"}) · Quedan ${msg.attemptsLeft ?? 0} intentos`);
+        window.setTimeout(() => setGlassDropToast(null), 6000);
+      } else if (msg.kind === "pin_locked" || msg.kind === "pin_expired") {
+        setGlassDropPin(null);
+        setGlassDropUrl(null);
+        setGlassDeckUrl(null);
+        setGlassDropToast(
+          msg.kind === "pin_locked"
+            ? `🚨 QR y PIN bloqueados tras 3 intentos fallidos (${msg.device || msg.ip || "desconocido"})`
+            : "⏱️ El código QR expiró · Genera uno nuevo",
+        );
+        window.setTimeout(() => setGlassDropToast(null), 7000);
+      } else if (msg.kind === "peer_pin_request" && msg.pin) {
+        setGlassDropToast(`🔑 PIN para ${msg.fromName || msg.fromIp || "otra PC"}: ${msg.pin.slice(0, 3)} ${msg.pin.slice(3)}`);
+        window.setTimeout(() => setGlassDropToast(null), 18000);
+      } else if (msg.kind === "peer_paired") {
+        setGlassDropToast(`🖥️ PC vinculada: ${msg.peerName || "Otra PC"}`);
+        window.setTimeout(() => setGlassDropToast(null), 5000);
+        getBridge()?.glassmesh_list?.().then((res) => {
+          if (res) {
+            setMeshPeers(res.peers || []);
+            setMeshDiscovered(res.discovered || []);
+          }
+        }).catch(() => {});
       } else if (msg.kind === "file" && msg.file) {
         const incoming = { ...msg.file, addedAt: Date.now() };
         setConfig((p) => ({
@@ -2917,23 +2963,61 @@ export default function App() {
                       )}
                       <button
                         type="button"
-                        className={`glass-btn${glassDropUrl ? " glass-btn--white" : ""}`}
+                        className={`glass-btn${showDeckEditor ? " glass-btn--white" : ""}`}
                         onClick={async () => {
-                          if (glassDropUrl) {
+                          if (!showDeckEditor) {
+                            const cfgLoaded = await getBridge()?.glassdeck_get_config?.().catch(() => null);
+                            if (cfgLoaded) setDeckCfg(cfgLoaded);
+                          }
+                          setShowDeckEditor((v) => !v);
+                        }}
+                        title="Configura tarjetas, tamaños y apps/juegos con iconos reales para tu celular viejo (GlassDeck)"
+                      >
+                        🎛️ GlassDeck
+                      </button>
+                      <button
+                        type="button"
+                        className={`glass-btn${showMeshPanel ? " glass-btn--white" : ""}`}
+                        onClick={async () => {
+                          const next = !showMeshPanel;
+                          setShowMeshPanel(next);
+                          if (next) {
+                            const res = await getBridge()?.glassmesh_list?.().catch(() => null);
+                            if (res) {
+                              setMeshPeers(res.peers || []);
+                              setMeshDiscovered(res.discovered || []);
+                            }
+                          }
+                        }}
+                        title="Vincula otra PC o Laptop en tu red local para compartir archivos, portapapeles y controlarla desde GlassDeck"
+                      >
+                        🖥️ Multi-PC
+                      </button>
+                      <button
+                        type="button"
+                        className={`glass-btn${glassDropRunning ? " glass-btn--white" : ""}`}
+                        onClick={async () => {
+                          if (glassDropRunning) {
                             await getBridge()?.glassdrop_stop?.().catch(() => {});
+                            setGlassDropRunning(false);
                             setGlassDropUrl(null);
+                            setGlassDeckUrl(null);
+                            setGlassDropPin(null);
                             setGlassDropDevice(null);
                           } else {
                             const res = await getBridge()?.glassdrop_start?.(config.shelfFiles).catch(() => null);
-                            if (res?.running && res.url) {
-                              setGlassDropUrl(res.url);
+                            if (res?.running) {
+                              setGlassDropRunning(true);
+                              setGlassDropUrl(res.url || null);
+                              setGlassDeckUrl(res.deckUrl || null);
+                              setGlassDropPin(res.pin || null);
                               playWakeChime(config.hudSounds !== false);
                             }
                           }
                         }}
-                        title="Conecta cualquier celular (Android o iPhone) por la misma red Wi-Fi mediante código QR"
+                        title="Conecta cualquier celular (Android o iPhone) por Wi-Fi con QR de 1 solo uso + PIN de 6 dígitos"
                       >
-                        {glassDropUrl ? "✕ Cerrar Wi-Fi" : "📱 Enviar / Recibir"}
+                        {glassDropRunning ? "✕ Cerrar Wi-Fi" : "📱 Conectar Celular"}
                       </button>
                       <button type="button" className="glass-btn glass-btn--white" onClick={handleAddShelfFiles}>
                         <Plus size={12} /> Archivos
@@ -2968,7 +3052,7 @@ export default function App() {
                       </button>
                     </div>
                   )}
-                  {glassDropUrl && (
+                  {glassDropRunning && (
                     <div
                       className="glass-card-row"
                       style={{
@@ -2979,35 +3063,491 @@ export default function App() {
                         padding: "8px 10px",
                       }}
                     >
-                      <img
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=120x120&margin=4&data=${encodeURIComponent(glassDropUrl)}`}
-                        alt="QR GlassDrop"
-                        width={68}
-                        height={68}
-                        style={{ borderRadius: 8, background: "#fff", flexShrink: 0 }}
-                      />
-                      <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
-                        <strong style={{ fontSize: 11.5, color: glassDropDevice ? "#6ee7b7" : "#7dd3fc" }}>
-                          {glassDropDevice
-                            ? `● ${glassDropDevice} conectado · Listo para transferir`
-                            : "📱 Escanea desde cualquier celular (mismo Wi-Fi)"}
-                        </strong>
-                        <span style={{ fontSize: 10.5, opacity: 0.82 }}>
-                          Auto-ordena lo que envíes en <code>Imagenes</code>, <code>Videos</code>, <code>Documentos</code>, <code>Audio</code> y <code>Otros</code>.
-                        </span>
-                        <span
+                      {glassDropPin && (glassDeckUrl || glassDropUrl) ? (
+                        <img
+                          src={`https://api.qrserver.com/v1/create-qr-code/?size=120x120&margin=4&data=${encodeURIComponent(qrMode === "deck" && glassDeckUrl ? glassDeckUrl : (glassDropUrl || ""))}`}
+                          alt="QR GlassDeck / GlassDrop"
+                          width={68}
+                          height={68}
+                          style={{ borderRadius: 8, background: "#fff", flexShrink: 0 }}
+                        />
+                      ) : (
+                        <div
                           style={{
-                            fontSize: 10,
-                            fontFamily: "ui-monospace, monospace",
-                            opacity: 0.72,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            width: 68,
+                            height: 68,
+                            borderRadius: 10,
+                            background: glassDropDevice ? "rgba(16, 185, 129, 0.16)" : "rgba(251, 113, 133, 0.14)",
+                            border: glassDropDevice ? "1px solid rgba(52, 211, 153, 0.45)" : "1px solid rgba(251, 113, 133, 0.4)",
+                            display: "grid",
+                            placeItems: "center",
+                            fontSize: 24,
+                            flexShrink: 0,
                           }}
-                          title={glassDropUrl}
                         >
-                          {glassDropUrl}
+                          {glassDropDevice ? "🔒" : "↻"}
+                        </div>
+                      )}
+                      <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 4 }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                          <strong style={{ fontSize: 11.5, color: glassDropDevice ? "#6ee7b7" : "#7dd3fc" }}>
+                            {glassDropDevice
+                              ? `🔒 ${glassDropDevice} autorizado`
+                              : glassDropPin
+                                ? "📱 Escanea e ingresa el PIN (1 uso)"
+                                : "🔒 QR bloqueado / expirado"}
+                          </strong>
+                          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className={`icon-chip${qrMode === "deck" ? " icon-chip--active" : ""}`}
+                              style={{ fontSize: 10 }}
+                              onClick={() => setQrMode("deck")}
+                            >
+                              🎛️ GlassDeck
+                            </button>
+                            <button
+                              type="button"
+                              className={`icon-chip${qrMode === "drop" ? " icon-chip--active" : ""}`}
+                              style={{ fontSize: 10 }}
+                              onClick={() => setQrMode("drop")}
+                            >
+                              📁 GlassDrop
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-chip"
+                              style={{ fontSize: 10 }}
+                              onClick={async () => {
+                                const res = await getBridge()?.glassdrop_rotate?.().catch(() => null);
+                                if (res?.running) {
+                                  setGlassDropUrl(res.url || null);
+                                  setGlassDeckUrl(res.deckUrl || null);
+                                  setGlassDropPin(res.pin || null);
+                                }
+                              }}
+                              title="Genera un nuevo código QR y PIN de un solo uso"
+                            >
+                              ↻ Nuevo QR
+                            </button>
+                          </div>
+                        </div>
+                        {glassDropPin ? (
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <span
+                              style={{
+                                fontSize: 13,
+                                fontWeight: 800,
+                                letterSpacing: "0.14em",
+                                fontFamily: "ui-monospace, monospace",
+                                padding: "2px 9px",
+                                borderRadius: 8,
+                                background: "rgba(56, 189, 248, 0.18)",
+                                border: "1px solid rgba(56, 189, 248, 0.5)",
+                                color: "#e0f2fe",
+                              }}
+                            >
+                              🔑 PIN: {glassDropPin.slice(0, 3)} {glassDropPin.slice(3)}
+                            </span>
+                            <span style={{ fontSize: 10, opacity: 0.78 }}>
+                              Expira en 3 min · Máx 3 intentos
+                            </span>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: 10.5, opacity: 0.82 }}>
+                            {glassDropDevice
+                              ? "QR y PIN destruidos tras verificar. Solo tu celular tiene sesión activa."
+                              : "Pulsa '↻ Nuevo QR' para generar un nuevo código y PIN seguro."}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {showMeshPanel && (
+                    <div
+                      style={{
+                        background: "rgba(15, 23, 42, 0.62)",
+                        border: "1px solid rgba(56, 189, 248, 0.35)",
+                        borderRadius: 12,
+                        padding: "9px 10px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <strong style={{ fontSize: 11.5, color: "#7dd3fc" }}>🖥️ Multi-PC en Red Local (PC ↔ Laptop)</strong>
+                        <button
+                          type="button"
+                          className="icon-chip"
+                          style={{ fontSize: 10 }}
+                          onClick={async () => {
+                            const res = await getBridge()?.glassmesh_list?.().catch(() => null);
+                            if (res) {
+                              setMeshPeers(res.peers || []);
+                              setMeshDiscovered(res.discovered || []);
+                            }
+                          }}
+                        >
+                          ↻ Buscar
+                        </button>
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <input
+                          type="text"
+                          value={meshIpInput}
+                          onChange={(e) => setMeshIpInput(e.target.value)}
+                          placeholder="IP de otra PC (ej. 192.168.1.25 o Tailscale)..."
+                          style={{
+                            flex: 1,
+                            fontSize: 11,
+                            padding: "5px 8px",
+                            borderRadius: 8,
+                            border: "1px solid rgba(148,163,184,0.28)",
+                            background: "rgba(2,6,23,0.65)",
+                            color: "#f8fafc",
+                            outline: "none",
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="icon-chip icon-chip--active"
+                          style={{ fontSize: 10.5 }}
+                          onClick={async () => {
+                            const ip = meshIpInput.trim();
+                            if (!ip) return;
+                            const res = await getBridge()?.glassmesh_pair_request?.(ip, 8765).catch(() => null);
+                            if (res?.ok && res.challengeId) {
+                              setMeshPendingPair({
+                                ip: res.ip || ip,
+                                port: res.port || 8765,
+                                challengeId: res.challengeId,
+                                targetName: res.targetName || ip,
+                              });
+                              setMeshPinInput("");
+                            } else {
+                              setGlassDropToast(`⚠️ ${res?.error || "No se pudo contactar a " + ip}`);
+                              window.setTimeout(() => setGlassDropToast(null), 5000);
+                            }
+                          }}
+                        >
+                          🔗 Pedir PIN
+                        </button>
+                      </div>
+                      {meshPendingPair && (
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, background: "rgba(56,189,248,0.12)", border: "1px solid rgba(56,189,248,0.4)", borderRadius: 9, padding: "6px 8px" }}>
+                          <span style={{ fontSize: 10.5, color: "#bae6fd" }}>PIN de {meshPendingPair.targetName}:</span>
+                          <input
+                            type="text"
+                            maxLength={6}
+                            value={meshPinInput}
+                            onChange={(e) => setMeshPinInput(e.target.value.replace(/\D/g, ""))}
+                            placeholder="6 dígitos"
+                            style={{ width: 78, fontSize: 11.5, padding: "4px 7px", borderRadius: 7, border: "1px solid rgba(56,189,248,0.5)", background: "#070b14", color: "#fff", textAlign: "center", fontFamily: "ui-monospace, monospace" }}
+                          />
+                          <button
+                            type="button"
+                            className="icon-chip icon-chip--active"
+                            style={{ fontSize: 10.5 }}
+                            onClick={async () => {
+                              const res = await getBridge()?.glassmesh_pair_confirm?.(
+                                meshPendingPair.ip,
+                                meshPendingPair.port,
+                                meshPendingPair.challengeId,
+                                meshPinInput,
+                              ).catch(() => null);
+                              if (res?.ok) {
+                                setMeshPeers(res.peers || []);
+                                setMeshPendingPair(null);
+                                setMeshPinInput("");
+                                setMeshIpInput("");
+                                setGlassDropToast(`✓ Vinculada con ${meshPendingPair.targetName}`);
+                                window.setTimeout(() => setGlassDropToast(null), 4500);
+                              } else {
+                                setGlassDropToast(`⚠️ ${res?.error || "PIN incorrecto"}`);
+                                window.setTimeout(() => setGlassDropToast(null), 4500);
+                              }
+                            }}
+                          >
+                            Verificar
+                          </button>
+                        </div>
+                      )}
+                      {meshDiscovered.filter((d) => !d.paired).length > 0 && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                          {meshDiscovered.filter((d) => !d.paired).map((d) => (
+                            <button
+                              key={d.id}
+                              type="button"
+                              className="icon-chip"
+                              style={{ fontSize: 10.5 }}
+                              onClick={async () => {
+                                const res = await getBridge()?.glassmesh_pair_request?.(d.ip, d.port).catch(() => null);
+                                if (res?.ok && res.challengeId) {
+                                  setMeshPendingPair({ ip: d.ip, port: d.port, challengeId: res.challengeId, targetName: d.name });
+                                }
+                              }}
+                            >
+                              + Vincular {d.name} ({d.ip})
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {meshPeers.length > 0 ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                          {meshPeers.map((p) => (
+                            <div key={p.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, padding: "5px 8px", borderRadius: 9, background: "rgba(2,6,23,0.55)", border: "1px solid rgba(148,163,184,0.18)" }}>
+                              <span style={{ fontSize: 11, fontWeight: 600 }}>🖥️ {p.name} <span style={{ opacity: 0.65, fontWeight: 400 }}>({p.ip})</span></span>
+                              <div style={{ display: "flex", gap: 4 }}>
+                                {config.shelfFiles[0] && (
+                                  <button
+                                    type="button"
+                                    className="icon-chip icon-chip--active"
+                                    style={{ fontSize: 10 }}
+                                    onClick={async () => {
+                                      const f = config.shelfFiles[0];
+                                      const res = await getBridge()?.glassmesh_send_file?.(p.id, f.path).catch(() => null);
+                                      setGlassDropToast(res?.ok ? `📤 Enviado a ${p.name}: ${f.name}` : `⚠️ ${p.name} sin conexión`);
+                                      window.setTimeout(() => setGlassDropToast(null), 4500);
+                                    }}
+                                    title={`Enviar ${config.shelfFiles[0].name} a ${p.name}`}
+                                  >
+                                    📤 Archivo
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="icon-chip"
+                                  style={{ fontSize: 10 }}
+                                  onClick={async () => {
+                                    const res = await getBridge()?.glassmesh_send_clip?.(p.id).catch(() => null);
+                                    setGlassDropToast(res?.ok ? `📋 Portapapeles enviado a ${p.name}` : `⚠️ No se pudo enviar a ${p.name}`);
+                                    window.setTimeout(() => setGlassDropToast(null), 4000);
+                                  }}
+                                >
+                                  📋 Ctrl+V
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-chip"
+                                  style={{ fontSize: 10, color: "#fda4af" }}
+                                  onClick={async () => {
+                                    const res = await getBridge()?.glassmesh_remove?.(p.id).catch(() => null);
+                                    if (res?.peers) setMeshPeers(res.peers);
+                                  }}
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: 10.5, opacity: 0.72 }}>
+                          Abre GlassIsland en otra PC o Laptop en la misma red y pulsa "Buscar" o ingresa su IP para vincularla con PIN.
                         </span>
+                      )}
+                    </div>
+                  )}
+                  {showDeckEditor && deckCfg && (
+                    <div
+                      style={{
+                        background: "rgba(15, 23, 42, 0.62)",
+                        border: "1px solid rgba(56, 189, 248, 0.35)",
+                        borderRadius: 12,
+                        padding: "9px 10px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        maxHeight: 240,
+                        overflowY: "auto",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span className="tile-kicker">EDITOR GLASSDECK · TARJETAS Y TAMAÑOS</span>
+                        <button
+                          type="button"
+                          className="icon-chip icon-chip--active"
+                          style={{ fontSize: 10 }}
+                          onClick={async () => {
+                            const picked = await getBridge()?.pick_app_widget?.().catch(() => null);
+                            if (!picked?.exePath) return;
+                            const icon = picked.iconDataUrl || (await getBridge()?.get_app_icon?.(picked.exePath).catch(() => ""));
+                            const next: import("./types").GlassDeckConfig = {
+                              ...deckCfg,
+                              apps: [
+                                ...deckCfg.apps,
+                                {
+                                  id: `app_${Date.now()}`,
+                                  name: picked.name || "App",
+                                  target: picked.exePath,
+                                  iconDataUrl: icon || "",
+                                  defaultDisplay: "auto",
+                                  emoji: "🚀",
+                                },
+                              ],
+                            };
+                            setDeckCfg(next);
+                            await getBridge()?.glassdeck_save_config?.(next).catch(() => {});
+                          }}
+                        >
+                          + Añadir App / Juego
+                        </button>
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        {[...deckCfg.cards]
+                          .sort((a, b) => a.order - b.order)
+                          .map((card, idx, arr) => (
+                            <div
+                              key={card.id}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 6,
+                                padding: "4px 7px",
+                                borderRadius: 8,
+                                background: "rgba(255,255,255,0.05)",
+                                fontSize: 11,
+                              }}
+                            >
+                              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={card.enabled}
+                                  onChange={async () => {
+                                    const cards = deckCfg.cards.map((c) =>
+                                      c.id === card.id ? { ...c, enabled: !c.enabled } : c,
+                                    );
+                                    const next = { ...deckCfg, cards };
+                                    setDeckCfg(next);
+                                    await getBridge()?.glassdeck_save_config?.(next).catch(() => {});
+                                  }}
+                                />
+                                <span>{card.title}</span>
+                              </label>
+                              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                <select
+                                  value={card.size}
+                                  onChange={async (e) => {
+                                    const size = e.target.value as import("./types").GlassDeckCard["size"];
+                                    const cards = deckCfg.cards.map((c) => (c.id === card.id ? { ...c, size } : c));
+                                    const next = { ...deckCfg, cards };
+                                    setDeckCfg(next);
+                                    await getBridge()?.glassdeck_save_config?.(next).catch(() => {});
+                                  }}
+                                  style={{
+                                    background: "rgba(15,23,42,0.9)",
+                                    color: "#e2e8f0",
+                                    border: "1px solid rgba(148,163,184,0.3)",
+                                    borderRadius: 6,
+                                    fontSize: 10,
+                                    padding: "1px 4px",
+                                  }}
+                                >
+                                  <option value="1x1">1×1</option>
+                                  <option value="2x1">2×1</option>
+                                  <option value="2x2">2×2</option>
+                                  <option value="4x2">4×2</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  className="icon-chip"
+                                  disabled={idx === 0}
+                                  onClick={async () => {
+                                    const copy = [...arr];
+                                    [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                                    const cards = copy.map((c, i) => ({ ...c, order: i }));
+                                    const next = { ...deckCfg, cards };
+                                    setDeckCfg(next);
+                                    await getBridge()?.glassdeck_save_config?.(next).catch(() => {});
+                                  }}
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-chip"
+                                  disabled={idx === arr.length - 1}
+                                  onClick={async () => {
+                                    const copy = [...arr];
+                                    [copy[idx + 1], copy[idx]] = [copy[idx], copy[idx + 1]];
+                                    const cards = copy.map((c, i) => ({ ...c, order: i }));
+                                    const next = { ...deckCfg, cards };
+                                    setDeckCfg(next);
+                                    await getBridge()?.glassdeck_save_config?.(next).catch(() => {});
+                                  }}
+                                >
+                                  ↓
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                      <span className="tile-kicker" style={{ marginTop: 2 }}>APPS Y JUEGOS EN TU CELULAR ({deckCfg.apps.length})</span>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        {deckCfg.apps.map((app) => (
+                          <div
+                            key={app.id}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 6,
+                              padding: "4px 7px",
+                              borderRadius: 8,
+                              background: "rgba(255,255,255,0.04)",
+                              fontSize: 11,
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                              {app.iconDataUrl ? (
+                                <img src={app.iconDataUrl} alt="" width={16} height={16} style={{ borderRadius: 4 }} />
+                              ) : (
+                                <span>{app.emoji || "🚀"}</span>
+                              )}
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{app.name}</span>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                              <select
+                                value={app.defaultDisplay}
+                                onChange={async (e) => {
+                                  const defaultDisplay = e.target.value as import("./types").GlassDeckApp["defaultDisplay"];
+                                  const apps = deckCfg.apps.map((a) =>
+                                    a.id === app.id ? { ...a, defaultDisplay } : a,
+                                  );
+                                  const next = { ...deckCfg, apps };
+                                  setDeckCfg(next);
+                                  await getBridge()?.glassdeck_save_config?.(next).catch(() => {});
+                                }}
+                                style={{
+                                  background: "rgba(15,23,42,0.9)",
+                                  color: "#e2e8f0",
+                                  border: "1px solid rgba(148,163,184,0.3)",
+                                  borderRadius: 6,
+                                  fontSize: 10,
+                                  padding: "1px 4px",
+                                }}
+                              >
+                                <option value="auto">Monitor: Auto</option>
+                                <option value="primary">Monitor 1 (Laptop)</option>
+                                <option value="secondary">Monitor 2 (Externo)</option>
+                              </select>
+                              <button
+                                type="button"
+                                className="icon-chip"
+                                onClick={async () => {
+                                  const apps = deckCfg.apps.filter((a) => a.id !== app.id);
+                                  const next = { ...deckCfg, apps };
+                                  setDeckCfg(next);
+                                  await getBridge()?.glassdeck_save_config?.(next).catch(() => {});
+                                }}
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -3869,6 +4409,31 @@ export default function App() {
                   {/* SECCIÓN 1B: CONEXIONES, SERVIDOR MCP EXTERNO, PLAYLISTS, DOMÓTICA Y MEMORIA */}
                   {settingsSection === "connections" && (
                     <div className="settings-panel">
+                      <div className="glass-card-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 5 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <span style={{ fontSize: 10.5, fontWeight: 700, opacity: 0.9 }}>
+                            🤖 Agentes IA en GlassDeck (Antigravity + Claude Code)
+                          </span>
+                          <button
+                            type="button"
+                            className={`icon-chip${claudeHookInstalled ? " icon-chip--active" : ""}`}
+                            style={{ fontSize: 10 }}
+                            onClick={async () => {
+                              const res = await getBridge()?.claude_hook_toggle?.(!claudeHookInstalled).catch(() => null);
+                              if (res?.ok) {
+                                setClaudeHookInstalled(Boolean(res.installed));
+                                playDoneChime(config.hudSounds !== false);
+                              }
+                            }}
+                            title="Registra o quita automáticamente el hook oficial statusLine en ~/.claude/settings.json"
+                          >
+                            {claudeHookInstalled ? "✓ Claude Code activo (Quitar)" : "⚡ Activar Claude Code (1 clic)"}
+                          </button>
+                        </div>
+                        <span style={{ fontSize: 10, opacity: 0.72 }}>
+                          Antigravity se detecta automáticamente. Al activar Claude Code, GlassDeck recibe tu cuota real (%) y tiempo de reset en el tanque líquido.
+                        </span>
+                      </div>
                       <div className="glass-card-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 5 }}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                           <span style={{ fontSize: 10.5, fontWeight: 700, opacity: 0.9 }}>

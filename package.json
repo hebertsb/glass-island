@@ -19,6 +19,9 @@
       "electron/main.cjs",
       "electron/preload.cjs",
       "electron/glassdrop.cjs",
+      "electron/glassdeck.cjs",
+      "electron/glassmesh.cjs",
+      "electron/claude_status_hook.cjs",
       "ui/dist/**/*",
       "package.json"
     ],

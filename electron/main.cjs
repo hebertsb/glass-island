@@ -7,6 +7,8 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const { createGlassDropServer } = require("./glassdrop.cjs");
+const { createGlassDeckController } = require("./glassdeck.cjs");
+const { createGlassMesh } = require("./glassmesh.cjs");
 
 // Permite reproducir el saludo de inicio y audio de N.O.V.A. sin requerir un clic previo del usuario
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
@@ -1386,14 +1388,54 @@ app.whenReady().then(() => {
   ipcMain.handle("island:launch", async (_e, target) => {
     const t = String(target || "").trim();
     if (!t) return { ok: false };
+    const localApp = process.env.LOCALAPPDATA || "";
+    const progFiles = process.env.ProgramFiles || "C:\\Program Files";
+    const windir = process.env.WINDIR || "C:\\Windows";
+    const knownCommands = {
+      code: [
+        path.join(localApp, "Programs", "Microsoft VS Code", "Code.exe"),
+        path.join(progFiles, "Microsoft VS Code", "Code.exe"),
+      ],
+      "wt.exe": [path.join(localApp, "Microsoft", "WindowsApps", "wt.exe")],
+      wt: [path.join(localApp, "Microsoft", "WindowsApps", "wt.exe")],
+      "explorer.exe": [path.join(windir, "explorer.exe")],
+      explorer: [path.join(windir, "explorer.exe")],
+      "powershell.exe": [path.join(windir, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")],
+      powershell: [path.join(windir, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")],
+      antigravity: [
+        path.join(localApp, "Programs", "Antigravity", "Antigravity.exe"),
+        path.join(localApp, "Programs", "Antigravity IDE", "Antigravity IDE.exe"),
+      ],
+    };
     try {
+      if (/^shell:AppsFolder\\(steam|com\.epicgames\.launcher|riotclient|uplay|battlenet):/i.test(t)) {
+        await shell.openExternal(t.slice("shell:AppsFolder\\".length));
+        return { ok: true };
+      }
       if (t.startsWith("shell:AppsFolder\\")) {
         spawn("explorer.exe", [t], { detached: true, stdio: "ignore" }).unref();
-      } else if (/^(https?|mailto|steam|spotify):/i.test(t)) {
-        await shell.openExternal(t);
-      } else {
-        await shell.openPath(t);
+        return { ok: true };
       }
+      if (/^(https?|mailto|steam|spotify|ms-settings|com\.epicgames\.launcher|riotclient|uplay|battlenet):/i.test(t)) {
+        await shell.openExternal(t);
+        return { ok: true };
+      }
+      let resolvedTarget = t;
+      if (!fs.existsSync(resolvedTarget)) {
+        const candidates = knownCommands[t.toLowerCase()];
+        const hit = candidates?.find((p) => p && fs.existsSync(p));
+        if (hit) resolvedTarget = hit;
+      }
+      if (fs.existsSync(resolvedTarget)) {
+        const errMsg = await shell.openPath(resolvedTarget);
+        if (!errMsg) return { ok: true };
+      }
+      // Fallback universal para comandos en PATH (code, wt.exe, explorer.exe) o accesos especiales
+      spawn("cmd.exe", ["/c", "start", "", resolvedTarget], {
+        detached: true,
+        windowsHide: true,
+        stdio: "ignore",
+      }).unref();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: String(err) };
@@ -2374,6 +2416,27 @@ app.whenReady().then(() => {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           walk(full, depth + 1);
+        } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".url")) {
+          const displayName = entry.name.replace(/\.url$/i, "").trim();
+          if (!displayName || skipRe.test(displayName)) continue;
+          try {
+            const rawUrl = fs.readFileSync(full, "utf8");
+            const urlM = rawUrl.match(/^URL=(.+)$/im);
+            const targetUrl = (urlM?.[1] || "").trim().replace(/^"|"$/g, "");
+            // Incluye juegos/apps por protocolo (Steam, Epic, Riot, Battle.net, Ubisoft)
+            if (!/^(steam|com\.epicgames\.launcher|riotclient|uplay|battlenet|epicgames):/i.test(targetUrl)) continue;
+            const key = displayName.toLowerCase();
+            if (!found.has(key)) {
+              found.set(key, {
+                name: displayName,
+                exePath: targetUrl,
+                lnkPath: full,
+                processName: displayName.replace(/[^a-zA-Z0-9]/g, ""),
+              });
+            }
+          } catch {
+            // ignore
+          }
         } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".lnk")) {
           const displayName = entry.name.replace(/\.lnk$/i, "").trim();
           if (!displayName || skipRe.test(displayName)) continue;
@@ -2426,10 +2489,11 @@ app.whenReady().then(() => {
               const key = name.toLowerCase();
               if (!found.has(key)) {
                 const isExePath = appId.toLowerCase().endsWith(".exe") && fs.existsSync(appId);
+                const isProtoUrl = /^(steam|com\.epicgames\.launcher|riotclient|uplay|battlenet|epicgames):/i.test(appId);
                 found.set(key, {
                   name,
-                  exePath: isExePath ? appId : `shell:AppsFolder\\${appId}`,
-                  lnkPath: isExePath ? appId : `shell:AppsFolder\\${appId}`,
+                  exePath: isExePath || isProtoUrl ? appId : `shell:AppsFolder\\${appId}`,
+                  lnkPath: isExePath || isProtoUrl ? appId : `shell:AppsFolder\\${appId}`,
                   processName: isExePath
                     ? path.basename(appId, ".exe")
                     : name.replace(/[^a-zA-Z0-9]/g, ""),
@@ -2450,30 +2514,195 @@ app.whenReady().then(() => {
     return cachedInstalledApps;
   });
 
+  // Extrae logo PNG de alta resolución (150x150) desde VisualElementsManifest.xml si existe junto al .exe
+  function tryReadVisualElementsLogo(exeFile) {
+    try {
+      const dir = path.dirname(exeFile);
+      const stem = path.basename(exeFile, path.extname(exeFile));
+      const directXml = path.join(dir, `${stem}.VisualElementsManifest.xml`);
+      let xmlPath = fs.existsSync(directXml) ? directXml : "";
+      if (!xmlPath && fs.existsSync(dir)) {
+        const foundXml = fs.readdirSync(dir).find((f) => f.toLowerCase().endsWith(".visualelementsmanifest.xml"));
+        if (foundXml) xmlPath = path.join(dir, foundXml);
+      }
+      // Si es Antigravity.exe sin manifest propio, reutiliza el logo oficial 150x150 de Antigravity IDE si existe
+      if (!xmlPath && /antigravity/i.test(stem)) {
+        const siblingIdeXml = path.join(
+          process.env.LOCALAPPDATA || "",
+          "Programs",
+          "Antigravity IDE",
+          "Antigravity IDE.VisualElementsManifest.xml",
+        );
+        if (fs.existsSync(siblingIdeXml)) {
+          const ideDir = path.dirname(siblingIdeXml);
+          const xml = fs.readFileSync(siblingIdeXml, "utf8");
+          const m = xml.match(/Square150x150Logo="([^"]+)"/i) || xml.match(/Square70x70Logo="([^"]+)"/i);
+          if (m?.[1]) {
+            const logoFull = path.join(ideDir, m[1]);
+            if (fs.existsSync(logoFull)) {
+              const ni = nativeImage.createFromPath(logoFull);
+              if (!ni.isEmpty()) return ni.toDataURL();
+            }
+          }
+        }
+      }
+      if (xmlPath && fs.existsSync(xmlPath)) {
+        const xml = fs.readFileSync(xmlPath, "utf8");
+        const m = xml.match(/Square150x150Logo="([^"]+)"/i) || xml.match(/Square70x70Logo="([^"]+)"/i);
+        if (m?.[1]) {
+          const logoFull = path.join(path.dirname(xmlPath), m[1]);
+          if (fs.existsSync(logoFull)) {
+            const ni = nativeImage.createFromPath(logoFull);
+            if (!ni.isEmpty()) return ni.toDataURL();
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return "";
+  }
+
+  async function loadIconFileAsDataUrl(iconFilePath) {
+    const clean = String(iconFilePath || "").trim().replace(/^"|"$/g, "");
+    if (!clean || !fs.existsSync(clean)) return "";
+    try {
+      const ni = nativeImage.createFromPath(clean);
+      if (!ni.isEmpty()) {
+        const u = ni.toDataURL();
+        if (u.length >= 400) return u;
+      }
+    } catch {
+      // fallback
+    }
+    try {
+      const fi = await app.getFileIcon(clean, { size: "large" });
+      if (!fi.isEmpty()) {
+        const u = fi.toDataURL();
+        if (u.length >= 1450) return u;
+      }
+    } catch {
+      // ignore
+    }
+    return "";
+  }
+
+  function findUrlShortcutIconByTarget(protocolUrl) {
+    const want = String(protocolUrl || "").trim().toLowerCase();
+    if (!want) return "";
+    const roots = [
+      path.join(os.homedir(), "Desktop"),
+      path.join("C:\\Users\\Public", "Desktop"),
+      path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs"),
+      path.join(process.env.ProgramData || "C:\\ProgramData", "Microsoft", "Windows", "Start Menu", "Programs"),
+    ].filter((d) => d && fs.existsSync(d));
+
+    const scan = (dir, depth = 0) => {
+      if (depth > 3) return "";
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return "";
+      }
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          const hit = scan(full, depth + 1);
+          if (hit) return hit;
+        } else if (e.isFile() && e.name.toLowerCase().endsWith(".url")) {
+          try {
+            const raw = fs.readFileSync(full, "utf8");
+            const urlM = raw.match(/^URL=(.+)$/im);
+            const u = (urlM?.[1] || "").trim().replace(/^"|"$/g, "").toLowerCase();
+            if (u === want) {
+              const icoM = raw.match(/^IconFile=(.+)$/im);
+              const icoPath = (icoM?.[1] || "").trim().replace(/^"|"$/g, "");
+              if (icoPath && fs.existsSync(icoPath)) return icoPath;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return "";
+    };
+
+    for (const r of roots) {
+      const hit = scan(r, 0);
+      if (hit) return hit;
+    }
+    return "";
+  }
+
   ipcMain.handle("island:get-app-icon", async (_e, exePath) => {
-    const p = String(exePath || "");
+    const p = String(exePath || "").trim();
     if (!p) return "";
-    // Si es un acceso directo .lnk con IconLocation personalizado (ej. DiscoClaro Dashboard.lnk),
-    // prioriza ese .ico oficial antes que el ícono genérico de pythonw.exe.
+    // 1) Acceso directo .url (juegos de Steam, Epic, etc.)
+    if (p.toLowerCase().endsWith(".url") && fs.existsSync(p)) {
+      try {
+        const raw = fs.readFileSync(p, "utf8");
+        const icoM = raw.match(/^IconFile=(.+)$/im);
+        if (icoM?.[1]) {
+          const dataUrl = await loadIconFileAsDataUrl(icoM[1]);
+          if (dataUrl) return dataUrl;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    // 2) Protocolo de juego (steam://rungameid/730 o shell:AppsFolder\steam://rungameid/730)
+    const protoClean = p.replace(/^shell:AppsFolder\\/i, "");
+    if (/^(steam|com\.epicgames\.launcher|riotclient|uplay|battlenet|epicgames):/i.test(protoClean)) {
+      const icoPath = findUrlShortcutIconByTarget(protoClean);
+      if (icoPath) {
+        const dataUrl = await loadIconFileAsDataUrl(icoPath);
+        if (dataUrl) return dataUrl;
+      }
+      const steamIdM = protoClean.match(/steam:\/\/rungameid\/(\d+)/i);
+      if (steamIdM?.[1]) {
+        const appId = steamIdM[1];
+        const steamCandidates = [
+          `C:\\Program Files (x86)\\Steam\\appcache\\librarycache\\${appId}_icon.jpg`,
+          `C:\\Program Files (x86)\\Steam\\appcache\\librarycache\\${appId}\\logo.png`,
+        ];
+        for (const sc of steamCandidates) {
+          const dataUrl = await loadIconFileAsDataUrl(sc);
+          if (dataUrl) return dataUrl;
+        }
+      }
+      return "";
+    }
+    // 3) Si es un acceso directo .lnk con IconLocation personalizado (ej. PWAs de Chrome, Personal - Brave, DiscoClaro)
     if (p.toLowerCase().endsWith(".lnk") && fs.existsSync(p)) {
       try {
         const lnk = shell.readShortcutLink(p);
-        if (lnk && lnk.icon && fs.existsSync(lnk.icon)) {
-          const ni = nativeImage.createFromPath(lnk.icon);
+        const iconLoc = String(lnk?.icon || "").split(",")[0].trim();
+        if (iconLoc && fs.existsSync(iconLoc) && !iconLoc.toLowerCase().endsWith(".exe")) {
+          const ni = nativeImage.createFromPath(iconLoc);
           if (!ni.isEmpty()) return ni.toDataURL();
-          const fi = await app.getFileIcon(lnk.icon, { size: "large" });
-          if (!fi.isEmpty()) return fi.toDataURL();
+        }
+        if (lnk?.target && fs.existsSync(lnk.target)) {
+          const manifestLogo = tryReadVisualElementsLogo(lnk.target);
+          if (manifestLogo) return manifestLogo;
         }
         const lnkIcon = await app.getFileIcon(p, { size: "large" });
-        if (!lnkIcon.isEmpty()) return lnkIcon.toDataURL();
+        if (!lnkIcon.isEmpty()) {
+          const dUrl = lnkIcon.toDataURL();
+          if (dUrl.length >= 1450) return dUrl;
+        }
       } catch {
         // fallback al .exe
       }
     }
     if (!p.startsWith("shell:") && fs.existsSync(p)) {
+      const manifestLogo = tryReadVisualElementsLogo(p);
+      if (manifestLogo) return manifestLogo;
       try {
         const img = await app.getFileIcon(p, { size: "large" });
-        return img.toDataURL();
+        const dUrl = img.toDataURL();
+        // Descarta el icono genérico vacío de Windows (~850-1200 chars) para permitir SVG oficial o avatar limpio
+        return dUrl.length >= 1450 ? dUrl : "";
       } catch {
         return "";
       }
@@ -3149,13 +3378,115 @@ app.whenReady().then(() => {
     }
   });
 
-  // --- GlassDrop: transferencia Wi-Fi bidireccional Laptop <-> Celular (sin apps externas) ---
+  // --- GlassDeck + GlassDrop: panel táctil multi-dispositivo y transferencia Wi-Fi ---
+  function readSavedConfigSafe() {
+    try {
+      if (fs.existsSync(CONFIG_FILE)) {
+        return JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8").replace(/^\uFEFF/, ""));
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  }
+
+  function saveGlassDeckConfigSafe(deckCfg) {
+    try {
+      fs.mkdirSync(CONFIG_DIR, { recursive: true });
+      const cur = readSavedConfigSafe();
+      cur.glassDeck = deckCfg;
+      fs.writeFileSync(CONFIG_FILE, JSON.stringify(cur, null, 2), "utf8");
+    } catch {
+      // ignore
+    }
+  }
+
+  async function invokeLocalHandler(channel, ...args) {
+    const fn = ipcMain._invokeHandlers?.get(channel);
+    if (typeof fn === "function") {
+      return await fn({}, ...args);
+    }
+    return null;
+  }
+
+  function saveGlassMeshConfigSafe(meshCfg) {
+    try {
+      fs.mkdirSync(CONFIG_DIR, { recursive: true });
+      const cur = readSavedConfigSafe();
+      cur.glassMesh = meshCfg;
+      fs.writeFileSync(CONFIG_FILE, JSON.stringify(cur, null, 2), "utf8");
+    } catch {
+      // ignore
+    }
+  }
+
+  let glassDrop = null;
+  const glassMesh = createGlassMesh({
+    getConfig: readSavedConfigSafe,
+    saveMeshConfig: saveGlassMeshConfigSafe,
+    getServerPort: () => glassDrop?.getPort?.() || 8765,
+    onPairingPinEvent: (evt) => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send("island:glassdrop-event", evt);
+      }
+    },
+  });
+
+  const glassDeck = createGlassDeckController({
+    getConfig: readSavedConfigSafe,
+    saveGlassDeckConfig: saveGlassDeckConfigSafe,
+    glassMesh,
+    getTelemetry: () => invokeLocalHandler("island:get-telemetry"),
+    getNowPlaying: () => invokeLocalHandler("island:get-now-playing"),
+    getSystemContext: () => invokeLocalHandler("island:get-system-context"),
+    getDisplays: () => {
+      try {
+        const primaryId = screen.getPrimaryDisplay().id;
+        return screen.getAllDisplays().map((d, idx) => ({
+          id: d.id,
+          index: idx,
+          primary: d.id === primaryId,
+          width: d.bounds.width,
+          height: d.bounds.height,
+          label: d.id === primaryId ? `P${idx + 1} (Principal)` : `P${idx + 1} (Secundaria)`,
+        }));
+      } catch {
+        return [{ id: 0, index: 0, primary: true, width: 1920, height: 1080, label: "P1 (Principal)" }];
+      }
+    },
+    mediaControl: (action) => invokeLocalHandler("island:media-control", action),
+    launchTarget: (target) => invokeLocalHandler("island:launch", target),
+    moveWindowDisplay: (appHint, targetDisplay) =>
+      invokeLocalHandler("island:move-window-display", appHint, targetDisplay),
+    swapMonitors: () => invokeLocalHandler("island:swap-monitors"),
+    focusApp: (hint) => invokeLocalHandler("island:focus-app", hint),
+    closeApp: (hint) => invokeLocalHandler("island:close-app", hint),
+    getAppIcon: (exePath) => invokeLocalHandler("island:get-app-icon", exePath),
+    listInstalledApps: () => invokeLocalHandler("island:list-installed-apps"),
+    getBrightness: () => invokeLocalHandler("island:get-brightness"),
+    setBrightness: (level) => invokeLocalHandler("island:set-brightness", level),
+    quickControl: (action) => invokeLocalHandler("island:quick-control", action),
+  });
+
+  ipcMain.handle("island:glassdeck-get-config", () => glassDeck.getDeckConfig());
+  ipcMain.handle("island:glassdeck-save-config", (_e, deckCfg) => {
+    const saved = glassDeck.saveDeckConfig(deckCfg);
+    return { ok: true, config: saved };
+  });
+
   let shelfFilesCache = [];
-  const glassDrop = createGlassDropServer({
+  glassDrop = createGlassDropServer({
+    glassDeck,
+    glassMesh,
     getShelfFiles: () => shelfFilesCache,
     onDeviceConnected: (device) => {
       if (win && !win.isDestroyed()) {
         win.webContents.send("island:glassdrop-event", { kind: "connected", device });
+      }
+    },
+    onSecurityEvent: (evt) => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send("island:glassdrop-event", evt);
       }
     },
     onFileReceived: (fileItem) => {
@@ -3213,14 +3544,95 @@ app.whenReady().then(() => {
 
   ipcMain.handle("island:glassdrop-start", async (_e, files) => {
     if (Array.isArray(files)) shelfFilesCache = files;
-    return await glassDrop.start();
+    const res = await glassDrop.start();
+    if (res?.running) glassMesh.startDiscovery();
+    return res;
+  });
+
+  ipcMain.handle("island:glassdrop-rotate", () => {
+    return glassDrop.rotatePairing();
   });
 
   ipcMain.handle("island:glassdrop-stop", () => {
+    glassMesh.stopDiscovery();
     return glassDrop.stop();
   });
 
+  // --- GlassMesh Multi-PC IPC (Open Source: PC <-> Laptop en red local) ---
+  ipcMain.handle("island:glassmesh-list", () => ({
+    peers: glassMesh.getPeers().map(({ id, name, ip, port, pairedAt }) => ({ id, name, ip, port, pairedAt })),
+    discovered: glassMesh.getDiscoveredPeers(),
+  }));
+  ipcMain.handle("island:glassmesh-pair-request", async (_e, ip, port) => {
+    await glassDrop.start();
+    glassMesh.startDiscovery();
+    return await glassMesh.requestPairWithPeer(ip, port || 8765);
+  });
+  ipcMain.handle("island:glassmesh-pair-confirm", async (_e, ip, port, challengeId, pin) => {
+    return await glassMesh.confirmPairWithPeer(ip, port || 8765, challengeId, pin);
+  });
+  ipcMain.handle("island:glassmesh-remove", (_e, peerId) => {
+    return { ok: true, peers: glassMesh.removePeer(peerId) };
+  });
+  ipcMain.handle("island:glassmesh-send-file", async (_e, peerId, filePath) => {
+    return await glassMesh.sendFileToPeer(peerId, filePath);
+  });
+  ipcMain.handle("island:glassmesh-send-clip", async (_e, peerId, text) => {
+    const content = String(text || clipboard.readText() || "").trim();
+    if (!content) return { ok: false, error: "empty_clipboard" };
+    return await glassMesh.sendClipToPeer(peerId, content);
+  });
+
+  // --- Conector 1-clic del hook oficial statusLine de Claude Code ---
+  const CLAUDE_HOOK_SCRIPT = app.isPackaged
+    ? path.join(process.resourcesPath, "app.asar.unpacked", "electron", "claude_status_hook.cjs")
+    : path.join(__dirname, "claude_status_hook.cjs");
+  const CLAUDE_SETTINGS_PATH = path.join(os.homedir(), ".claude", "settings.json");
+
+  function readClaudeHookInstalled() {
+    try {
+      if (!fs.existsSync(CLAUDE_SETTINGS_PATH)) return false;
+      const raw = JSON.parse(fs.readFileSync(CLAUDE_SETTINGS_PATH, "utf8"));
+      return String(raw?.statusLine?.command || "").includes("claude_status_hook.cjs");
+    } catch {
+      return false;
+    }
+  }
+
+  ipcMain.handle("island:claude-hook-status", () => ({
+    installed: readClaudeHookInstalled(),
+    settingsPath: CLAUDE_SETTINGS_PATH,
+  }));
+
+  ipcMain.handle("island:claude-hook-toggle", (_e, enable) => {
+    try {
+      const dir = path.dirname(CLAUDE_SETTINGS_PATH);
+      fs.mkdirSync(dir, { recursive: true });
+      let cur = {};
+      if (fs.existsSync(CLAUDE_SETTINGS_PATH)) {
+        try {
+          cur = JSON.parse(fs.readFileSync(CLAUDE_SETTINGS_PATH, "utf8"));
+        } catch {
+          cur = {};
+        }
+      }
+      if (enable) {
+        cur.statusLine = {
+          type: "command",
+          command: `node "${CLAUDE_HOOK_SCRIPT}"`,
+        };
+      } else if (String(cur?.statusLine?.command || "").includes("claude_status_hook.cjs")) {
+        delete cur.statusLine;
+      }
+      fs.writeFileSync(CLAUDE_SETTINGS_PATH, JSON.stringify(cur, null, 2), "utf8");
+      return { ok: true, installed: readClaudeHookInstalled() };
+    } catch (err) {
+      return { ok: false, installed: readClaudeHookInstalled(), error: String(err) };
+    }
+  });
+
   ipcMain.handle("island:quit", () => {
+    glassMesh.stopDiscovery();
     glassDrop.stop();
     app.quit();
   });

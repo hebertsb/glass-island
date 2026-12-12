@@ -153,7 +153,10 @@ function buildMobileHtml(token) {
         <p>Transferencia local segura · GlassIsland</p>
       </div>
     </div>
-    <span class="pill">● Red local</span>
+    <div style="display:flex;align-items:center;gap:6px">
+      <a href="/deck?t=${token}" style="text-decoration:none;font-size:11px;padding:6px 10px;border-radius:999px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#6366f1);color:#041222">🎛️ GlassDeck</a>
+      <span class="pill">● Red local</span>
+    </div>
   </header>
 
   <section class="card">
@@ -223,9 +226,31 @@ function extLabel(name) {
   return m ? m[1].toUpperCase() : "FILE";
 }
 
+let dropDead = false;
+let dropErrs = 0;
+
+function lockDropScreen(msg) {
+  if (dropDead) return;
+  dropDead = true;
+  document.body.innerHTML =
+    '<div style="min-height:100vh;display:grid;place-items:center;padding:20px;text-align:center">' +
+    '<div style="max-width:360px;background:rgba(15,23,42,.92);border:1px solid rgba(251,113,133,.45);border-radius:20px;padding:24px 20px">' +
+    '<div style="font-size:34px;margin-bottom:8px">🔒</div>' +
+    '<h2 style="margin:0 0 8px;font-size:17px">Sesión finalizada</h2>' +
+    '<p style="margin:0;font-size:13px;color:#94a3b8;line-height:1.5">' + msg + '</p>' +
+    '</div></div>';
+}
+
 async function loadFiles() {
+  if (dropDead) return;
   try {
-    const res = await fetch("/api/files?t=" + encodeURIComponent(TOKEN));
+    const res = await fetch("/api/files?t=" + encodeURIComponent(TOKEN) + "&_=" + Date.now(), { cache: "no-store" });
+    if (res.status === 401 || res.status === 403) {
+      lockDropScreen("GlassIsland se reinició o revocó tu sesión. Escanea un nuevo QR + PIN en tu laptop.");
+      return;
+    }
+    if (!res.ok) throw new Error("http");
+    dropErrs = 0;
     const data = await res.json();
     const files = Array.isArray(data.files) ? data.files : [];
     fileCount.textContent = String(files.length);
@@ -240,7 +265,12 @@ async function loadFiles() {
       '</div></div></div><a class="dl-btn" href="/api/download?idx=' + i + '&t=' + encodeURIComponent(TOKEN) + '">Descargar</a></div>'
     ).join("");
   } catch {
-    fileList.innerHTML = '<div class="empty">Reconectando con tu laptop…</div>';
+    dropErrs += 1;
+    if (dropErrs >= 2) {
+      lockDropScreen("Se perdió la conexión con GlassIsland. Escanea un nuevo QR + PIN desde tu laptop.");
+    } else {
+      fileList.innerHTML = '<div class="empty">Verificando conexión con tu laptop…</div>';
+    }
   }
 }
 
@@ -351,14 +381,251 @@ function detectDeviceLabel(ua = "") {
   return "Dispositivo Wi-Fi";
 }
 
-function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, onDeviceConnected }) {
+function isPrivateLanAddress(rawIp = "") {
+  const ip = String(rawIp || "").replace(/^::ffff:/i, "").trim();
+  if (!ip || ip === "::1" || ip.startsWith("127.")) return true;
+  if (ip.startsWith("192.168.") || ip.startsWith("10.")) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) return true; // Tailscale CGNAT
+  return false;
+}
+
+function safeEqualStr(a, b) {
+  const ba = Buffer.from(String(a || ""), "utf8");
+  const bb = Buffer.from(String(b || ""), "utf8");
+  if (ba.length !== bb.length || ba.length === 0) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function parseCookies(cookieHeader = "") {
+  const out = {};
+  for (const part of String(cookieHeader || "").split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function buildPinGateHtml({ pairToken, nextPath, attemptsLeft, expiresInSec }) {
+  return `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>GlassIsland · Verificación PIN</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; font-family: "Inter", system-ui, -apple-system, sans-serif; }
+  html, body {
+    margin: 0; min-height: 100%; background: #07090f; color: #f1f5f9;
+    display: flex; align-items: center; justify-content: center; padding: 18px;
+    background-image: radial-gradient(65% 55% at 50% 0%, rgba(56, 189, 248, 0.16), transparent 70%);
+  }
+  .box {
+    width: 100%; max-width: 360px; background: rgba(15, 23, 42, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 24px; padding: 22px 20px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55); text-align: center;
+  }
+  .shield {
+    width: 48px; height: 48px; border-radius: 14px; margin: 0 auto 10px; display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(56,189,248,.22), rgba(99,102,241,.24));
+    border: 1px solid rgba(56,189,248,.45); font-size: 22px;
+  }
+  h1 { margin: 0; font-size: 18px; font-weight: 800; }
+  .sub { margin: 6px 0 16px; font-size: 12.5px; color: #94a3b8; line-height: 1.45; }
+  .dots { display: flex; justify-content: center; gap: 10px; margin-bottom: 14px; }
+  .dot {
+    width: 38px; height: 46px; border-radius: 12px; border: 1.5px solid rgba(148,163,184,.28);
+    background: rgba(2, 6, 23, 0.72); display: grid; place-items: center;
+    font-size: 20px; font-weight: 800; color: #38bdf8; transition: border-color .15s, transform .12s;
+  }
+  .dot.filled { border-color: #38bdf8; transform: scale(1.04); }
+  .dots.shake { animation: shk .34s ease; }
+  @keyframes shk { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-8px)} 75%{transform:translateX(8px)} }
+  .msg { min-height: 20px; font-size: 12.5px; font-weight: 600; color: #fb7185; margin-bottom: 14px; }
+  .msg.ok { color: #34d399; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+  .key {
+    height: 54px; border-radius: 14px; border: 1px solid rgba(255,255,255,.1);
+    background: rgba(255,255,255,.06); color: #f8fafc; font-size: 20px; font-weight: 700;
+    cursor: pointer; transition: transform .1s, background .14s;
+  }
+  .key:active { transform: scale(.93); background: rgba(56,189,248,.22); }
+  .key.fn { font-size: 14px; color: #94a3b8; }
+  .key.go { background: linear-gradient(135deg, #38bdf8, #6366f1); color: #041222; border: none; font-size: 15px; font-weight: 800; }
+  .meta { margin-top: 14px; font-size: 11px; color: #64748b; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="shield">🔒</div>
+    <h1>Verificación de Seguridad</h1>
+    <div class="sub">Ingresa el PIN de 6 dígitos que aparece en tu laptop (<b>GlassIsland</b>). El código se destruye tras verificarse.</div>
+    <div class="dots" id="dots">
+      <div class="dot"></div><div class="dot"></div><div class="dot"></div>
+      <div class="dot"></div><div class="dot"></div><div class="dot"></div>
+    </div>
+    <div class="msg" id="msg"></div>
+    <div class="pad" id="pad">
+      <button class="key" data-k="1">1</button><button class="key" data-k="2">2</button><button class="key" data-k="3">3</button>
+      <button class="key" data-k="4">4</button><button class="key" data-k="5">5</button><button class="key" data-k="6">6</button>
+      <button class="key" data-k="7">7</button><button class="key" data-k="8">8</button><button class="key" data-k="9">9</button>
+      <button class="key fn" data-k="clr">Borrar</button><button class="key" data-k="0">0</button><button class="key fn" data-k="del">⌫</button>
+    </div>
+    <div class="meta" id="meta">Intentos restantes: ${attemptsLeft} · Expira en <span id="ttl">${expiresInSec}</span>s</div>
+  </div>
+<script>
+const PAIR = ${JSON.stringify(pairToken)};
+const NEXT = ${JSON.stringify(nextPath)};
+let pin = "";
+let locked = false;
+let ttl = ${Math.max(1, Number(expiresInSec) || 180)};
+
+const dotsEl = document.getElementById("dots");
+const dotNodes = Array.from(dotsEl.children);
+const msgEl = document.getElementById("msg");
+const metaEl = document.getElementById("meta");
+const ttlEl = document.getElementById("ttl");
+
+setInterval(() => {
+  if (locked) return;
+  ttl = Math.max(0, ttl - 1);
+  if (ttlEl) ttlEl.textContent = String(ttl);
+  if (ttl === 0) {
+    locked = true;
+    msgEl.textContent = "🔒 QR expirado. Genera y escanea uno nuevo en tu laptop.";
+    document.getElementById("pad").style.opacity = "0.35";
+  }
+}, 1000);
+
+function renderDots() {
+  dotNodes.forEach((n, i) => {
+    n.textContent = pin[i] ? "•" : "";
+    n.classList.toggle("filled", Boolean(pin[i]));
+  });
+}
+
+async function verifyPin() {
+  if (locked || pin.length !== 6) return;
+  locked = true;
+  msgEl.className = "msg ok";
+  msgEl.textContent = "Verificando...";
+  try {
+    const r = await fetch("/api/pair/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pairToken: PAIR, pin, next: NEXT }),
+    });
+    const d = await r.json();
+    if (r.ok && d.ok) {
+      msgEl.className = "msg ok";
+      msgEl.textContent = "✓ Dispositivo autorizado. Entrando...";
+      window.location.replace(d.redirect || NEXT || "/deck");
+      return;
+    }
+    pin = "";
+    renderDots();
+    dotsEl.classList.remove("shake");
+    void dotsEl.offsetWidth;
+    dotsEl.classList.add("shake");
+    msgEl.className = "msg";
+    if (d.locked || d.expired) {
+      locked = true;
+      msgEl.textContent = d.message || "🔒 QR invalidado. Escanea un nuevo QR en tu laptop.";
+      metaEl.textContent = "Código bloqueado por seguridad";
+      document.getElementById("pad").style.opacity = "0.35";
+      return;
+    }
+    msgEl.textContent = d.message || "PIN incorrecto";
+    if (typeof d.attemptsLeft === "number") {
+      metaEl.innerHTML = 'Intentos restantes: ' + d.attemptsLeft + ' · Expira en <span id="ttl">' + ttl + '</span>s';
+    }
+    setTimeout(() => { locked = false; }, 900);
+  } catch {
+    msgEl.className = "msg";
+    msgEl.textContent = "Error de conexión con tu laptop";
+    setTimeout(() => { locked = false; }, 900);
+  }
+}
+
+document.getElementById("pad").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-k]");
+  if (!btn || locked) return;
+  const k = btn.getAttribute("data-k");
+  if (k === "clr") { pin = ""; renderDots(); return; }
+  if (k === "del") { pin = pin.slice(0, -1); renderDots(); return; }
+  if (/^[0-9]$/.test(k) && pin.length < 6) {
+    pin += k;
+    renderDots();
+    if (pin.length === 6) verifyPin();
+  }
+});
+</script>
+</body>
+</html>`;
+}
+
+function buildBlockedHtml(reason = "Escanea un nuevo código QR en GlassIsland para conectarte.") {
+  return `<!doctype html>
+<html lang="es"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Acceso restringido · GlassIsland</title>
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:20px; background:#07090f; color:#f1f5f9; font-family:system-ui,sans-serif; }
+  .c { max-width:360px; background:rgba(15,23,42,.9); border:1px solid rgba(251,113,133,.38); border-radius:20px; padding:24px 20px; text-align:center; }
+  h2 { margin:8px 0 8px; font-size:17px; }
+  p { margin:0; font-size:13px; color:#94a3b8; line-height:1.5; }
+</style></head>
+<body><div class="c"><div style="font-size:32px">🔒</div><h2>Sesión no autorizada</h2><p>${String(reason).replace(/</g, "&lt;")}</p></div></body></html>`;
+}
+
+function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, onDeviceConnected, onSecurityEvent, glassDeck, glassMesh }) {
   let server = null;
-  let token = "";
+  let pairToken = "";
+  let pairPin = "";
+  let pairExpiresAt = 0;
+  let pairAttemptsLeft = 3;
+  let pairActive = false;
+  const sessions = new Map(); // sessionId -> { apiToken, ip, ua, device, createdAt }
   let port = 8765;
   let ip = "127.0.0.1";
   let lastDevice = "";
   const downloadDir = path.join(os.homedir(), "Downloads", "GlassDrop");
   let quickAccessPinned = false;
+  const PAIR_TTL_MS = 3 * 60 * 1000; // 3 minutos para completar emparejamiento QR + PIN
+
+  function generateFreshPairing() {
+    pairToken = crypto.randomBytes(16).toString("hex");
+    pairPin = String(crypto.randomInt(100000, 999999));
+    pairExpiresAt = Date.now() + PAIR_TTL_MS;
+    pairAttemptsLeft = 3;
+    pairActive = true;
+  }
+
+  function invalidatePairing() {
+    pairToken = "";
+    pairPin = "";
+    pairExpiresAt = 0;
+    pairAttemptsLeft = 0;
+    pairActive = false;
+  }
+
+  function getClientIp(req) {
+    return String(req.socket?.remoteAddress || "").replace(/^::ffff:/i, "").trim();
+  }
+
+  function getValidSession(req, reqToken = "") {
+    const cookies = parseCookies(req.headers.cookie || "");
+    const sid = cookies.gd_sess || "";
+    if (!sid || !sessions.has(sid)) return null;
+    const sess = sessions.get(sid);
+    const clientIp = getClientIp(req);
+    const clientUa = String(req.headers["user-agent"] || "").slice(0, 180);
+    if (sess.ip !== clientIp || sess.ua !== clientUa) return null;
+    if (reqToken && !safeEqualStr(reqToken, sess.apiToken)) return null;
+    return sess;
+  }
 
   /**
    * Mantiene `Downloads\GlassDrop` siempre en la primera fila de Descargas ("Hoy"):
@@ -418,6 +685,9 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
   ensurePinnedToQuickAccess();
 
   function stop() {
+    invalidatePairing();
+    sessions.clear();
+    lastDevice = "";
     if (server) {
       try {
         server.close();
@@ -430,42 +700,399 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
   }
 
   function buildPublicUrl() {
-    // Usar dominio nip.io (resuelve directo a la IP local de tu Wi-Fi) para que CUALQUIER lector QR Android/iOS
-    // muestre "Abrir enlace" en 1 toque en lugar de solo "Copiar"
-    const host = ip !== "127.0.0.1" ? `${ip}.nip.io` : ip;
-    return `http://${host}:${port}/go/${token}`;
+    return `http://${ip}:${port}/go/${pairToken}`;
+  }
+
+  function buildDeckUrl() {
+    return `http://${ip}:${port}/deck?p=${pairToken}`;
+  }
+
+  function buildStatusPayload() {
+    return {
+      running: Boolean(server),
+      url: pairActive ? buildPublicUrl() : "",
+      deckUrl: pairActive ? buildDeckUrl() : "",
+      ip,
+      port,
+      pin: pairActive ? pairPin : "",
+      expiresAt: pairActive ? pairExpiresAt : 0,
+      pairActive,
+    };
+  }
+
+  function rotatePairing() {
+    ip = getLocalLanIp();
+    generateFreshPairing();
+    return buildStatusPayload();
   }
 
   function start() {
     touchDownloadDir();
     ensurePinnedToQuickAccess();
-    if (server) {
-      return Promise.resolve({ running: true, url: buildPublicUrl(), ip, port, token });
-    }
     ip = getLocalLanIp();
-    token = crypto.randomBytes(3).toString("hex");
-    const html = buildMobileHtml(token);
+    if (server) {
+      if (!pairActive || Date.now() >= pairExpiresAt) {
+        generateFreshPairing();
+      }
+      return Promise.resolve(buildStatusPayload());
+    }
+    generateFreshPairing();
 
     return new Promise((resolve) => {
       const srv = http.createServer((req, res) => {
         try {
-          const parsed = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-          const pathTokenMatch = parsed.pathname.match(/^\/go\/([a-f0-9]+)$/i);
-          const reqToken = parsed.searchParams.get("t") || pathTokenMatch?.[1] || "";
-          if (reqToken !== token) {
+          const clientIp = getClientIp(req);
+          if (!isPrivateLanAddress(clientIp)) {
             res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-            res.end("Escanea el codigo QR en GlassIsland para conectarte.");
+            res.end("Solo conexiones de red local permitidas.");
             return;
           }
 
-          if (req.method === "GET" && (parsed.pathname === "/" || Boolean(pathTokenMatch))) {
-            const dev = detectDeviceLabel(req.headers["user-agent"]);
-            if (dev !== lastDevice) {
-              lastDevice = dev;
-              onDeviceConnected?.(dev);
+          const parsed = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+          const pathPairMatch = parsed.pathname.match(/^\/go\/([a-f0-9]+)$/i);
+          const suppliedPair = parsed.searchParams.get("p") || pathPairMatch?.[1] || "";
+          const suppliedApiToken = parsed.searchParams.get("t") || "";
+
+          // --- Endpoints Multi-PC (GlassMesh: PC <-> Laptop con vinculación por PIN + Bearer token 256-bit) ---
+          if (parsed.pathname.startsWith("/api/peer/") && glassMesh) {
+            if (req.method === "POST" && (parsed.pathname === "/api/peer/pair-request" || parsed.pathname === "/api/peer/pair-confirm")) {
+              let body = "";
+              req.setEncoding("utf8");
+              req.on("data", (c) => {
+                if (body.length < 8192) body += c;
+              });
+              req.on("end", () => {
+                try {
+                  const parsedBody = JSON.parse(body || "{}");
+                  const out =
+                    parsed.pathname === "/api/peer/pair-request"
+                      ? glassMesh.handleIncomingPairRequest(parsedBody, clientIp)
+                      : glassMesh.handleIncomingPairConfirm(parsedBody, clientIp);
+                  res.writeHead(out.ok ? 200 : 403, {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                  });
+                  res.end(JSON.stringify(out));
+                } catch {
+                  res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+                  res.end(JSON.stringify({ ok: false, error: "bad_request" }));
+                }
+              });
+              return;
             }
-            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-            res.end(html);
+
+            const peerAuth = glassMesh.verifyIncomingPeerAuth(req.headers.authorization || "");
+            if (!peerAuth) {
+              res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+              res.end(JSON.stringify({ ok: false, error: "peer_unauthorized" }));
+              return;
+            }
+
+            if (req.method === "GET" && parsed.pathname === "/api/peer/state" && glassDeck) {
+              glassDeck
+                .buildState("laptop", "")
+                .then((payload) => {
+                  res.writeHead(200, {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                  });
+                  res.end(JSON.stringify(payload));
+                })
+                .catch(() => {
+                  res.writeHead(500);
+                  res.end(JSON.stringify({ ok: false }));
+                });
+              return;
+            }
+
+            if (req.method === "POST" && parsed.pathname === "/api/peer/action" && glassDeck) {
+              let body = "";
+              req.setEncoding("utf8");
+              req.on("data", (c) => {
+                if (body.length < 500_000) body += c;
+              });
+              req.on("end", () => {
+                try {
+                  const parsedBody = JSON.parse(body || "{}");
+                  glassDeck
+                    .handleAction(parsedBody)
+                    .then((out) => {
+                      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+                      res.end(JSON.stringify(out));
+                    })
+                    .catch(() => {
+                      res.writeHead(500);
+                      res.end(JSON.stringify({ ok: false }));
+                    });
+                } catch {
+                  res.writeHead(400);
+                  res.end(JSON.stringify({ ok: false }));
+                }
+              });
+              return;
+            }
+
+            if (req.method === "POST" && parsed.pathname === "/api/peer/clip") {
+              let body = "";
+              req.setEncoding("utf8");
+              req.on("data", (c) => {
+                if (body.length < 200_000) body += c;
+              });
+              req.on("end", () => {
+                try {
+                  const { text } = JSON.parse(body || "{}");
+                  if (typeof text === "string" && text.trim()) {
+                    onClipReceived?.(text.trim(), peerAuth.name);
+                  }
+                  res.writeHead(200, { "Content-Type": "application/json" });
+                  res.end(JSON.stringify({ ok: true }));
+                } catch {
+                  res.writeHead(400);
+                  res.end(JSON.stringify({ ok: false }));
+                }
+              });
+              return;
+            }
+
+            if (req.method === "POST" && parsed.pathname === "/api/peer/upload") {
+              const rawName = parsed.searchParams.get("name") || `archivo_${Date.now()}`;
+              const rawBase = path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_");
+              const rawExt = path.extname(rawBase).slice(0, 16);
+              const rawStem = path.basename(rawBase, rawExt).slice(0, Math.max(1, 130 - rawExt.length));
+              const safeBase = (rawStem + rawExt) || `archivo_${Date.now()}`;
+              const category = getCategoryFolder(safeBase);
+              const categoryDir = path.join(downloadDir, category);
+              fs.mkdirSync(categoryDir, { recursive: true });
+              let dest = path.join(categoryDir, safeBase);
+              if (fs.existsSync(dest)) {
+                const ext = path.extname(safeBase);
+                const stem = path.basename(safeBase, ext);
+                dest = path.join(categoryDir, `${stem}_${Date.now().toString().slice(-4)}${ext}`);
+              }
+              const ws = fs.createWriteStream(dest);
+              let totalBytes = 0;
+              req.on("data", (chunk) => {
+                totalBytes += chunk.length;
+              });
+              req.pipe(ws);
+              ws.on("finish", () => {
+                touchDownloadDir();
+                const finalName = path.basename(dest);
+                onFileReceived?.({
+                  path: dest,
+                  name: finalName,
+                  size_bytes: totalBytes,
+                  category,
+                  folder: categoryDir,
+                  fromPeer: peerAuth.name,
+                });
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ ok: true, name: finalName, size_bytes: totalBytes, category }));
+              });
+              ws.on("error", () => {
+                res.writeHead(500);
+                res.end(JSON.stringify({ ok: false }));
+              });
+              return;
+            }
+
+            res.writeHead(404);
+            res.end("Not found");
+            return;
+          }
+
+          // Endpoint de verificación de PIN (único endpoint accesible antes de tener sesión)
+          if (req.method === "POST" && parsed.pathname === "/api/pair/verify") {
+            let body = "";
+            req.setEncoding("utf8");
+            req.on("data", (c) => {
+              if (body.length < 4096) body += c;
+            });
+            req.on("end", () => {
+              const dev = detectDeviceLabel(req.headers["user-agent"]);
+              try {
+                const payload = JSON.parse(body || "{}");
+                const pTok = String(payload.pairToken || "").trim();
+                const pPin = String(payload.pin || "").replace(/\D/g, "");
+                const nextDest = payload.next === "/go" ? "/go" : "/deck";
+
+                if (!pairActive || !pairToken || Date.now() >= pairExpiresAt) {
+                  invalidatePairing();
+                  onSecurityEvent?.({ kind: "pin_expired", device: dev, ip: clientIp });
+                  res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                  res.end(JSON.stringify({ ok: false, expired: true, message: "🔒 El QR expiró. Genera y escanea uno nuevo en tu laptop." }));
+                  return;
+                }
+
+                if (!safeEqualStr(pTok, pairToken)) {
+                  res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                  res.end(JSON.stringify({ ok: false, locked: true, message: "🔒 Código QR inválido. Escanea el QR actual en tu laptop." }));
+                  return;
+                }
+
+                if (!safeEqualStr(pPin, pairPin)) {
+                  pairAttemptsLeft = Math.max(0, pairAttemptsLeft - 1);
+                  if (pairAttemptsLeft <= 0) {
+                    invalidatePairing();
+                    onSecurityEvent?.({ kind: "pin_locked", device: dev, ip: clientIp });
+                    res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                    res.end(JSON.stringify({
+                      ok: false,
+                      locked: true,
+                      attemptsLeft: 0,
+                      message: "🔒 3 intentos fallidos. El QR y PIN fueron destruidos; escanea uno nuevo en tu laptop.",
+                    }));
+                    return;
+                  }
+                  onSecurityEvent?.({ kind: "pin_failed", device: dev, ip: clientIp, attemptsLeft: pairAttemptsLeft });
+                  res.writeHead(401, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                  res.end(JSON.stringify({
+                    ok: false,
+                    attemptsLeft: pairAttemptsLeft,
+                    message: `PIN incorrecto. Te quedan ${pairAttemptsLeft} intento(s).`,
+                  }));
+                  return;
+                }
+
+                // PIN CORRECTO: destruye QR y PIN de un solo uso y emite sesión HttpOnly exclusiva para este celular
+                invalidatePairing();
+                const sid = crypto.randomBytes(32).toString("hex");
+                const apiToken = crypto.randomBytes(16).toString("hex");
+                const ua = String(req.headers["user-agent"] || "").slice(0, 180);
+                sessions.set(sid, { apiToken, ip: clientIp, ua, device: dev, createdAt: Date.now() });
+                lastDevice = dev;
+                onDeviceConnected?.(dev);
+                onSecurityEvent?.({ kind: "paired", device: dev, ip: clientIp });
+
+                res.writeHead(200, {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "no-store",
+                  "Set-Cookie": `gd_sess=${sid}; HttpOnly; SameSite=Strict; Path=/`,
+                });
+                res.end(JSON.stringify({ ok: true, redirect: nextDest }));
+              } catch {
+                res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+                res.end(JSON.stringify({ ok: false, message: "Solicitud inválida" }));
+              }
+            });
+            return;
+          }
+
+          // Verificar si el dispositivo ya tiene una sesión HttpOnly autorizada
+          const sess = getValidSession(req, parsed.pathname.startsWith("/api/") ? suppliedApiToken : "");
+
+          // Si es entrada por página (/deck, /go, /go/:pairToken, /) sin sesión aún -> mostrar pantalla de PIN si el QR es válido
+          const isPageRoute =
+            req.method === "GET" &&
+            (parsed.pathname === "/deck" || parsed.pathname === "/go" || parsed.pathname === "/" || Boolean(pathPairMatch));
+
+          if (!sess) {
+            if (isPageRoute && suppliedPair && pairActive && Date.now() < pairExpiresAt && safeEqualStr(suppliedPair, pairToken)) {
+              const expiresInSec = Math.max(1, Math.ceil((pairExpiresAt - Date.now()) / 1000));
+              const nextPath = parsed.pathname === "/deck" ? "/deck" : "/go";
+              res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+              res.end(buildPinGateHtml({ pairToken: suppliedPair, nextPath, attemptsLeft: pairAttemptsLeft, expiresInSec }));
+              return;
+            }
+            if (isPageRoute) {
+              res.writeHead(403, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+              res.end(buildBlockedHtml("Este código QR ya fue usado, expiró o fue bloqueado. Genera y escanea un nuevo QR en GlassIsland."));
+              return;
+            }
+            res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+            res.end(JSON.stringify({ ok: false, error: "unauthorized" }));
+            return;
+          }
+
+          // A partir de aquí: SOLO dispositivos autorizados con cookie HttpOnly + apiToken válido
+          if (req.method === "GET" && parsed.pathname === "/deck" && glassDeck) {
+            if (sess.device && sess.device !== lastDevice) {
+              lastDevice = sess.device;
+              onDeviceConnected?.(sess.device);
+            }
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+            res.end(glassDeck.buildGlassDeckHtml(sess.apiToken));
+            return;
+          }
+
+          if (req.method === "GET" && parsed.pathname === "/api/deck/installed-apps" && glassDeck) {
+            glassDeck
+              .listLaptopApps()
+              .then((apps) => {
+                res.writeHead(200, {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "no-store, no-cache, must-revalidate",
+                });
+                res.end(JSON.stringify({ ok: true, apps }));
+              })
+              .catch(() => {
+                res.writeHead(500);
+                res.end(JSON.stringify({ ok: false, apps: [] }));
+              });
+            return;
+          }
+
+          if (req.method === "GET" && parsed.pathname === "/api/deck/state" && glassDeck) {
+            const devParam = parsed.searchParams.get("device") || "";
+            const sessionParam = parsed.searchParams.get("session") || "";
+            glassDeck
+              .buildState(devParam, sessionParam)
+              .then((payload) => {
+                res.writeHead(200, {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "no-store, no-cache, must-revalidate",
+                });
+                res.end(JSON.stringify(payload));
+              })
+              .catch(() => {
+                res.writeHead(500);
+                res.end(JSON.stringify({ ok: false }));
+              });
+            return;
+          }
+
+          if (req.method === "POST" && (parsed.pathname === "/api/deck/action" || parsed.pathname === "/api/deck/config") && glassDeck) {
+            let body = "";
+            req.setEncoding("utf8");
+            req.on("data", (c) => {
+              if (body.length < 500_000) body += c;
+            });
+            req.on("end", () => {
+              try {
+                const parsedBody = JSON.parse(body || "{}");
+                if (parsed.pathname === "/api/deck/config") {
+                  const saved = glassDeck.saveDeckConfig(parsedBody);
+                  res.writeHead(200, {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "no-store, no-cache, must-revalidate",
+                });
+                  res.end(JSON.stringify({ ok: true, config: saved }));
+                } else {
+                  glassDeck
+                    .handleAction(parsedBody)
+                    .then((out) => {
+                      res.writeHead(200, {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "no-store, no-cache, must-revalidate",
+                });
+                      res.end(JSON.stringify(out));
+                    })
+                    .catch(() => {
+                      res.writeHead(500);
+                      res.end(JSON.stringify({ ok: false }));
+                    });
+                }
+              } catch {
+                res.writeHead(400);
+                res.end(JSON.stringify({ ok: false }));
+              }
+            });
+            return;
+          }
+
+          if (req.method === "GET" && (parsed.pathname === "/" || parsed.pathname === "/go" || Boolean(pathPairMatch))) {
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+            res.end(buildMobileHtml(sess.apiToken));
             return;
           }
 
@@ -498,10 +1125,10 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
 
           if (req.method === "POST" && parsed.pathname === "/api/upload") {
             const rawName = parsed.searchParams.get("name") || `archivo_${Date.now()}`;
-            const safeBase = path
-              .basename(rawName)
-              .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_")
-              .slice(0, 140) || `archivo_${Date.now()}`;
+            const rawBase = path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_");
+            const rawExt = path.extname(rawBase).slice(0, 16);
+            const rawStem = path.basename(rawBase, rawExt).slice(0, Math.max(1, 130 - rawExt.length));
+            const safeBase = (rawStem + rawExt) || `archivo_${Date.now()}`;
             const category = getCategoryFolder(safeBase);
             const categoryDir = path.join(downloadDir, category);
             fs.mkdirSync(categoryDir, { recursive: true });
@@ -576,7 +1203,7 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
           server = srv;
           const addr = srv.address();
           port = typeof addr === "object" && addr ? addr.port : p;
-          resolve({ running: true, url: buildPublicUrl(), ip, port, token });
+          resolve(buildStatusPayload());
         });
       };
       listenOn(8765);
@@ -588,7 +1215,11 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
     return downloadDir;
   }
 
-  return { start, stop, getDownloadDir };
+  function getPort() {
+    return server ? port : 0;
+  }
+
+  return { start, stop, rotatePairing, getDownloadDir, getPort };
 }
 
 module.exports = { createGlassDropServer };

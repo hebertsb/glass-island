@@ -85,8 +85,20 @@ const api = {
     }
   },
   glassdrop_start: (files) => ipcRenderer.invoke("island:glassdrop-start", files),
+  glassdrop_rotate: () => ipcRenderer.invoke("island:glassdrop-rotate"),
   glassdrop_stop: () => ipcRenderer.invoke("island:glassdrop-stop"),
+  glassmesh_list: () => ipcRenderer.invoke("island:glassmesh-list"),
+  glassmesh_pair_request: (ip, port) => ipcRenderer.invoke("island:glassmesh-pair-request", ip, port),
+  glassmesh_pair_confirm: (ip, port, challengeId, pin) =>
+    ipcRenderer.invoke("island:glassmesh-pair-confirm", ip, port, challengeId, pin),
+  glassmesh_remove: (peerId) => ipcRenderer.invoke("island:glassmesh-remove", peerId),
+  glassmesh_send_file: (peerId, filePath) => ipcRenderer.invoke("island:glassmesh-send-file", peerId, filePath),
+  glassmesh_send_clip: (peerId, text) => ipcRenderer.invoke("island:glassmesh-send-clip", peerId, text),
+  claude_hook_status: () => ipcRenderer.invoke("island:claude-hook-status"),
+  claude_hook_toggle: (enable) => ipcRenderer.invoke("island:claude-hook-toggle", enable),
   glassdrop_sync: (files) => ipcRenderer.invoke("island:glassdrop-sync", files),
+  glassdeck_get_config: () => ipcRenderer.invoke("island:glassdeck-get-config"),
+  glassdeck_save_config: (deckCfg) => ipcRenderer.invoke("island:glassdeck-save-config", deckCfg),
   prune_shelf_files: (files) => ipcRenderer.invoke("island:prune-shelf-files", files),
   glassdrop_open_folder: (subFolder) => ipcRenderer.invoke("island:glassdrop-open-folder", subFolder),
   on_glassdrop_event: (cb) => {

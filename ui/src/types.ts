@@ -437,20 +437,64 @@ export interface GlassIslandApi {
   focus_app: (processHint: string) => Promise<{ ok: boolean }>;
   is_fullscreen: () => Promise<{ fullscreen: boolean }>;
   get_file_path: (file: File) => string;
-  glassdrop_start: (files?: ShelfFile[]) => Promise<{ running: boolean; url?: string; ip?: string; port?: number; error?: string }>;
+  glassdrop_start: (files?: ShelfFile[]) => Promise<{ running: boolean; url?: string; deckUrl?: string; ip?: string; port?: number; pin?: string; expiresAt?: number; pairActive?: boolean; error?: string }>;
+  glassdrop_rotate?: () => Promise<{ running: boolean; url?: string; deckUrl?: string; ip?: string; port?: number; pin?: string; expiresAt?: number; pairActive?: boolean }>;
   glassdrop_stop: () => Promise<{ running: boolean }>;
+  glassmesh_list?: () => Promise<{
+    peers: Array<{ id: string; name: string; ip: string; port: number; pairedAt?: number }>;
+    discovered: Array<{ id: string; name: string; ip: string; port: number; paired?: boolean }>;
+  }>;
+  glassmesh_pair_request?: (ip: string, port?: number) => Promise<{ ok: boolean; challengeId?: string; targetName?: string; ip?: string; port?: number; error?: string }>;
+  glassmesh_pair_confirm?: (ip: string, port: number, challengeId: string, pin: string) => Promise<{ ok: boolean; error?: string; peers?: Array<{ id: string; name: string; ip: string; port: number }> }>;
+  glassmesh_remove?: (peerId: string) => Promise<{ ok: boolean; peers?: Array<{ id: string; name: string; ip: string; port: number }> }>;
+  glassmesh_send_file?: (peerId: string, filePath: string) => Promise<{ ok: boolean; name?: string; error?: string }>;
+  glassmesh_send_clip?: (peerId: string, text?: string) => Promise<{ ok: boolean; error?: string }>;
+  claude_hook_status?: () => Promise<{ installed: boolean; settingsPath?: string }>;
+  claude_hook_toggle?: (enable: boolean) => Promise<{ ok: boolean; installed: boolean; error?: string }>;
   glassdrop_sync: (files: ShelfFile[]) => Promise<boolean>;
+  glassdeck_get_config?: () => Promise<GlassDeckConfig>;
+  glassdeck_save_config?: (deckCfg: GlassDeckConfig) => Promise<{ ok: boolean; config?: GlassDeckConfig }>;
   prune_shelf_files: (files: ShelfFile[]) => Promise<ShelfFile[]>;
   glassdrop_open_folder: (subFolder?: string) => Promise<{ ok: boolean; path?: string }>;
   on_glassdrop_event: (
     cb: (msg: {
-      kind: "file" | "clip" | "connected";
+      kind: "file" | "clip" | "connected" | "paired" | "pin_failed" | "pin_locked" | "pin_expired" | "peer_pin_request" | "peer_paired";
       file?: ShelfFile & { category?: string; folder?: string };
       text?: string;
       device?: string;
+      ip?: string;
+      attemptsLeft?: number;
+      fromName?: string;
+      fromIp?: string;
+      pin?: string;
+      peerName?: string;
     }) => void,
   ) => () => void;
   quit_app: () => Promise<void>;
+}
+
+export interface GlassDeckCard {
+  id: string;
+  title: string;
+  enabled: boolean;
+  size: "1x1" | "2x1" | "2x2" | "4x2";
+  order: number;
+}
+
+export interface GlassDeckApp {
+  id: string;
+  name: string;
+  target: string;
+  iconDataUrl?: string;
+  defaultDisplay: "auto" | "primary" | "secondary";
+  emoji?: string;
+}
+
+export interface GlassDeckConfig {
+  cards: GlassDeckCard[];
+  apps: GlassDeckApp[];
+  activeDevice: "laptop" | "homesoc";
+  targetMonitor: "primary" | "secondary";
 }
 
 declare global {
