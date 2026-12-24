@@ -335,14 +335,16 @@ function normalizeDeckConfig(raw) {
               defaultDisplay: ["auto", "primary", "secondary"].includes(a.defaultDisplay)
                 ? a.defaultDisplay
                 : "auto",
+              size: ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1",
               svgKey: brand,
             };
           })
-      : DEFAULT_DECK_APPS.map((a) => ({ ...a }));
+      : DEFAULT_DECK_APPS.map((a) => ({ ...a, size: "1x1" }));
 
   return {
     cards,
     apps,
+    appsScale: ["sm", "md", "lg"].includes(src.appsScale) ? src.appsScale : "md",
     activeDevice: src.activeDevice === "homesoc" ? "homesoc" : "laptop",
     targetMonitor: src.targetMonitor === "secondary" ? "secondary" : "primary",
     quickNote: typeof src.quickNote === "string" ? src.quickNote.slice(0, 800) : "",
@@ -2742,6 +2744,19 @@ function buildGlassDeckHtml(token) {
   .hs-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
   .hs-fill { height: 100%; border-radius: 999px; transition: width .4s ease; }
 
+  /* Escalas y tamaños ajustables por app (estilo widget iOS/Android para tablet y celular) */
+  .deck-grid { grid-auto-flow: dense; }
+  .deck-grid.scale-sm { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 11px; }
+  .deck-grid.scale-md { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px; }
+  .deck-grid.scale-lg { grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 16px; }
+  .deck-grid.scale-lg .app-card { padding: 28px 14px 20px; min-height: 150px; }
+  .deck-grid.scale-lg .app-card span.nm { font-size: 14.5px; }
+  .app-card { justify-content: center; }
+  .app-card.as-2x1 { grid-column: span 2; flex-direction: row; justify-content: flex-start; padding: 20px 22px; gap: 16px; }
+  .app-card.as-2x1 span.nm { text-align: left; font-size: 15px; }
+  .app-card.as-2x2 { grid-column: span 2; grid-row: span 2; padding: 30px 18px; gap: 14px; min-height: 220px; }
+  .app-card.as-2x2 span.nm { font-size: 16px; }
+
   /* Escenas de 1 toque + Touchpad y Teclado inalámbrico */
   .scenes-strip {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -2796,6 +2811,7 @@ function buildGlassDeckHtml(token) {
     <div class="bar-actions">
       <button class="chip" id="btnDevQuick" style="display:none" onclick="toggleDeviceQuick()">🖥️ Dispositivos</button>
       <button class="chip" id="btnOrderApps" style="display:none" onclick="toggleAppsEditMode()">↕ Ordenar</button>
+      <button class="chip" id="btnAppsScale" style="display:none" onclick="cycleAppsScale()">⊞ Tamaño</button>
       <button class="chip on" id="btnAddAppTop" style="display:none" onclick="toggleAppPicker(true)">+ App de Laptop</button>
       <button class="chip" id="btnMarket" onclick="toggleMarket(true)">+ Widgets</button>
       <a class="chip" href="/go/${token}">📁 Archivos</a>
@@ -3747,19 +3763,23 @@ function renderLaptopPages() {
     '<button class="ctrl-tile" style="--c-bg:rgba(180,83,9,.2);--c-bd:rgba(251,191,36,.4)" onclick="togglePowerModal(true)"><span class="ci">⚡</span><span>Energía</span><span class="cs">Bloquear / Apagar</span></button>' +
   '</div></div>';
 
-  // Página 3: SOLO Apps y Juegos (limpio, sin accesorios arriba; + App aparece en la barra superior)
+  // Página 3: SOLO Apps y Juegos (tamaño por tarjeta + escala global para tablet/celular)
   const apps = state?.config?.apps || [];
+  const aScale = state?.config?.appsScale || "md";
+  const baseIcoPx = aScale === "lg" ? 58 : aScale === "sm" ? 38 : 46;
   const p3 = '<div class="page">' +
-    '<div class="deck-grid" id="consoleAppsGrid">' +
+    '<div class="deck-grid scale-' + aScale + '" id="consoleAppsGrid">' +
       apps.map((a) => {
         const disp = a.defaultDisplay === "auto" ? targetMonitor : a.defaultDisplay;
         const badge = disp === "secondary" ? "M2" : "M1";
+        const aSize = ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1";
+        const icoPx = aSize === "2x2" ? baseIcoPx + 20 : aSize === "2x1" ? baseIcoPx + 8 : baseIcoPx;
         const bKey = a.svgKey || "";
         const st = BRAND_STYLE[bKey] || {};
         const styleAttr = st.bg ? ' style="--tile-bg:' + st.bg + ';--tile-bd:' + st.bd + '"' : "";
-        const ico = renderAppVisual(a, 44);
+        const ico = renderAppVisual(a, icoPx);
         const delBadge = appsEditMode ? '<span class="app-del-badge" data-del-app="' + a.id + '">✕</span>' : "";
-        return '<button class="app-card' + (appsEditMode ? " jiggle" : "") + '" data-app-id="' + a.id + '" data-app-disp="' + disp + '"' + styleAttr + '>' +
+        return '<button class="app-card as-' + aSize + (appsEditMode ? " jiggle" : "") + '" data-app-id="' + a.id + '" data-app-disp="' + disp + '"' + styleAttr + '>' +
           delBadge +
           '<span class="mon-badge">' + badge + '</span>' + ico +
           '<span class="nm">' + escHtml(a.name) + '</span>' +
@@ -3920,8 +3940,15 @@ function openAppOptions(appId) {
   document.getElementById("appOptTitle").textContent = app.name;
   const body = document.getElementById("appOptBody");
   const procGuess = app.name.split(" ")[0].replace(/[^a-zA-Z0-9]/g, "");
+  const curSize = app.size || "1x1";
   body.innerHTML =
-    '<button class="act-btn on" style="justify-content:center" onclick="closeAppOptions();launchApp(\\'' + app.id + '\\',\\'primary\\')">💻 Abrir en Monitor 1 (Laptop)</button>' +
+    '<div style="font-size:11.5px;color:var(--muted);font-weight:600">Tamaño de esta app</div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">' +
+      '<button class="w-btn' + (curSize === "1x1" ? " on" : "") + '" style="' + (curSize === "1x1" ? "background:rgba(56,189,248,.22);border-color:rgba(56,189,248,.65)" : "") + '" onclick="setAppTileSize(\\'' + app.id + '\\',\\'1x1\\')">▪ 1×1</button>' +
+      '<button class="w-btn' + (curSize === "2x1" ? " on" : "") + '" style="' + (curSize === "2x1" ? "background:rgba(56,189,248,.22);border-color:rgba(56,189,248,.65)" : "") + '" onclick="setAppTileSize(\\'' + app.id + '\\',\\'2x1\\')">▬ 2×1 Ancho</button>' +
+      '<button class="w-btn' + (curSize === "2x2" ? " on" : "") + '" style="' + (curSize === "2x2" ? "background:rgba(56,189,248,.22);border-color:rgba(56,189,248,.65)" : "") + '" onclick="setAppTileSize(\\'' + app.id + '\\',\\'2x2\\')">⬛ 2×2 Grande</button>' +
+    '</div>' +
+    '<button class="act-btn on" style="justify-content:center;margin-top:4px" onclick="closeAppOptions();launchApp(\\'' + app.id + '\\',\\'primary\\')">💻 Abrir en Monitor 1 (Laptop)</button>' +
     '<button class="act-btn on" style="justify-content:center" onclick="closeAppOptions();launchApp(\\'' + app.id + '\\',\\'secondary\\')">🖥️ Abrir en Monitor 2 (Externo)</button>' +
     '<button class="act-btn" style="justify-content:center" onclick="closeAppOptions();apiAction({type:\\'focus_window\\',processName:\\'' + procGuess + '\\'})">👁️ Traer ventana al frente</button>' +
     '<button class="act-btn danger" style="justify-content:center" onclick="closeAppOptions();apiAction({type:\\'close_window\\',processName:\\'' + procGuess + '\\'})">✕ Cerrar aplicación</button>' +
@@ -3933,6 +3960,24 @@ function openAppOptions(appId) {
     '<button class="act-btn" style="justify-content:center" onclick="closeAppOptions();toggleAppsEditMode(true)">↕ Ordenar apps (arrastrar)</button>' +
     '<button class="act-btn danger" style="justify-content:center;margin-top:4px" onclick="removeConsoleApp(\\'' + app.id + '\\')">🗑️ Quitar de la consola</button>';
   document.getElementById("appOptionsModal").classList.add("open");
+}
+
+function setAppTileSize(appId, size) {
+  if (!state) return;
+  const apps = state.config.apps.map((a) => (a.id === appId ? { ...a, size } : a));
+  closeAppOptions();
+  showToast("Tamaño de app: " + size);
+  saveConfig({ ...state.config, apps });
+}
+
+function cycleAppsScale() {
+  if (!state) return;
+  const order = ["sm", "md", "lg"];
+  const cur = state.config.appsScale || "md";
+  const next = order[(order.indexOf(cur) + 1) % order.length];
+  const names = { sm: "Compacto", md: "Normal", lg: "Grande (Tablet)" };
+  showToast("⊞ Tamaño de apps: " + names[next]);
+  saveConfig({ ...state.config, appsScale: next });
 }
 
 function closeAppOptions() {
@@ -4405,6 +4450,13 @@ function syncTopBarByPage() {
     ordBtn.style.display = isLaptop && currentPage === 2 ? "" : "none";
     ordBtn.classList.toggle("on", appsEditMode);
     ordBtn.textContent = appsEditMode ? "✓ Listo" : "↕ Ordenar";
+  }
+  const scBtn = document.getElementById("btnAppsScale");
+  if (scBtn) {
+    scBtn.style.display = isLaptop && currentPage === 2 ? "" : "none";
+    const sc = state?.config?.appsScale || "md";
+    const lbl = sc === "lg" ? "⊞ Grande" : sc === "sm" ? "⊞ Compacto" : "⊞ Normal";
+    scBtn.textContent = lbl;
   }
 }
 
