@@ -341,9 +341,24 @@ function normalizeDeckConfig(raw) {
           })
       : DEFAULT_DECK_APPS.map((a) => ({ ...a, size: "1x1" }));
 
+  const customControls = Array.isArray(src.customControls)
+    ? src.customControls
+        .filter((c) => c && c.id && c.label && c.actionType)
+        .slice(0, 20)
+        .map((c) => ({
+          id: String(c.id),
+          label: String(c.label).slice(0, 32),
+          sub: String(c.sub || "").slice(0, 36),
+          emoji: String(c.emoji || "⚡").slice(0, 4),
+          actionType: String(c.actionType),
+          actionArg: String(c.actionArg || ""),
+        }))
+    : [];
+
   return {
     cards,
     apps,
+    customControls,
     appsScale: ["sm", "md", "lg"].includes(src.appsScale) ? src.appsScale : "md",
     activeDevice: src.activeDevice === "homesoc" ? "homesoc" : "laptop",
     targetMonitor: src.targetMonitor === "secondary" ? "secondary" : "primary",
@@ -2297,33 +2312,86 @@ function createGlassDeckController(deps) {
     }
     if (type === "run_scene") {
       const scene = String(body?.scene || "");
-      const launchByIds = async (ids) => {
-        for (const id of ids) {
-          const found = DEFAULT_DECK_APPS.find((a) => a.id === id);
-          if (found?.target) {
-            await deps.launchTarget?.(found.target).catch(() => {});
-          }
+      const [wins, media] = await Promise.all([
+        listRealVisibleWindows().catch(() => []),
+        deps.getNowPlaying?.().catch(() => ({})) || Promise.resolve({}),
+      ]);
+      const isAppAlreadyOpen = (hints) => {
+        const list = Array.isArray(hints) ? hints : [hints];
+        return wins.some((w) => {
+          const hay = `${w.processName || ""} ${w.title || ""}`.toLowerCase();
+          return list.some((h) => hay.includes(h));
+        });
+      };
+      const smartLaunch = async (id, hints, label, notes) => {
+        if (isAppAlreadyOpen(hints)) {
+          notes.push(`${label} ya abierto`);
+          return;
+        }
+        const found = DEFAULT_DECK_APPS.find((a) => a.id === id);
+        if (found?.target) {
+          await deps.launchTarget?.(found.target).catch(() => {});
+          notes.push(`abrió ${label}`);
         }
       };
+      const notes = [];
       if (scene === "dev") {
         await deps.setBrightness?.(75).catch(() => {});
-        await launchByIds(["vscode", "terminal"]);
-        return { ok: true, scene: "Modo Programar" };
+        notes.push("brillo 75%");
+        await smartLaunch("vscode", ["code"], "VS Code", notes);
+        await smartLaunch("terminal", ["windowsterminal", "powershell", "cmd"], "Terminal", notes);
+        return { ok: true, scene: "Modo Programar", summary: notes.join(" · ") };
       }
       if (scene === "study") {
         await deps.setBrightness?.(82).catch(() => {});
-        await launchByIds(["chrome", "explorer"]);
-        return { ok: true, scene: "Modo Estudio" };
+        notes.push("brillo 82%");
+        await smartLaunch("chrome", ["chrome"], "Chrome", notes);
+        await smartLaunch("explorer", ["explorer"], "Archivos", notes);
+        return { ok: true, scene: "Modo Estudio", summary: notes.join(" · ") };
       }
       if (scene === "game") {
         await deps.setBrightness?.(100).catch(() => {});
-        await sendWindowsHotkey("win_d");
-        return { ok: true, scene: "Modo Juego" };
+        notes.push("brillo 100%");
+        return { ok: true, scene: "Modo Juego", summary: notes.join(" · ") };
       }
       if (scene === "relax") {
         await deps.setBrightness?.(35).catch(() => {});
-        await launchByIds(["ytmusic"]);
-        return { ok: true, scene: "Modo Relax" };
+        notes.push("brillo 35%");
+        if (media?.playing) {
+          notes.push("música ya sonando");
+        } else {
+          await smartLaunch("ytmusic", ["youtube music", "spotify"], "YT Music", notes);
+        }
+        return { ok: true, scene: "Modo Relax", summary: notes.join(" · ") };
+      }
+      if (scene === "uni") {
+        await deps.setBrightness?.(85).catch(() => {});
+        notes.push("brillo 85%");
+        await smartLaunch("chrome", ["chrome"], "Chrome", notes);
+        await smartLaunch("explorer", ["explorer"], "Archivos", notes);
+        return { ok: true, scene: "Modo Universidad", summary: notes.join(" · ") };
+      }
+      if (scene === "night") {
+        await deps.setBrightness?.(25).catch(() => {});
+        notes.push("brillo 25%");
+        if (!media?.playing) {
+          await smartLaunch("ytmusic", ["youtube music", "spotify"], "YT Music", notes);
+        } else {
+          notes.push("música ya sonando");
+        }
+        return { ok: true, scene: "Modo Casa / Noche", summary: notes.join(" · ") };
+      }
+      if (scene === "present") {
+        await deps.setBrightness?.(100).catch(() => {});
+        notes.push("brillo 100%");
+        if (!micMuted) {
+          const mr = await toggleWindowsMicMute();
+          if (mr.ok) micMuted = mr.muted;
+          notes.push("mic silenciado");
+        } else {
+          notes.push("mic ya silenciado");
+        }
+        return { ok: true, scene: "Modo Presentación", summary: notes.join(" · ") };
       }
       return { ok: false, error: "unknown_scene" };
     }
@@ -2810,6 +2878,7 @@ function buildGlassDeckHtml(token) {
     </div>
     <div class="bar-actions">
       <button class="chip" id="btnDevQuick" style="display:none" onclick="toggleDeviceQuick()">🖥️ Dispositivos</button>
+      <button class="chip on" id="btnAddControlTop" style="display:none" onclick="toggleControlPicker(true)">+ Control / Modo</button>
       <button class="chip" id="btnOrderApps" style="display:none" onclick="toggleAppsEditMode()">↕ Ordenar</button>
       <button class="chip" id="btnAppsScale" style="display:none" onclick="cycleAppsScale()">⊞ Tamaño</button>
       <button class="chip on" id="btnAddAppTop" style="display:none" onclick="toggleAppPicker(true)">+ App de Laptop</button>
@@ -2837,6 +2906,19 @@ function buildGlassDeckHtml(token) {
         <button class="chip" onclick="toggleMarket(false)">Cerrar</button>
       </div>
       <div class="mkt-grid" id="marketGrid"></div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="controlPickerModal" onclick="if(event.target===this)toggleControlPicker(false)">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div>
+          <strong style="font-size:16px">Añadir Controles y Modos de Nova</strong>
+          <div class="metric-sub">Agrega modos inteligentes o accesos rápidos a tu panel de Controles</div>
+        </div>
+        <button class="chip" onclick="toggleControlPicker(false)">Cerrar</button>
+      </div>
+      <div class="mkt-grid" id="controlPickerGrid" style="margin-top:12px"></div>
     </div>
   </div>
 
@@ -3761,6 +3843,14 @@ function renderLaptopPages() {
     '<button class="ctrl-tile" onclick="apiAction({type:\\'hotkey\\',key:\\'win_d\\'})"><span class="ci">🪟</span><span>Escritorio</span><span class="cs">Minimizar todo</span></button>' +
     '<button class="ctrl-tile" onclick="apiAction({type:\\'hotkey\\',key:\\'snip\\'})"><span class="ci">✂️</span><span>Captura</span><span class="cs">Recorte de pantalla</span></button>' +
     '<button class="ctrl-tile" style="--c-bg:rgba(180,83,9,.2);--c-bd:rgba(251,191,36,.4)" onclick="togglePowerModal(true)"><span class="ci">⚡</span><span>Energía</span><span class="cs">Bloquear / Apagar</span></button>' +
+    (state?.config?.customControls || []).map((cc) =>
+      '<button class="ctrl-tile" style="position:relative;--c-bg:rgba(56,189,248,.12);--c-bd:rgba(56,189,248,.32)" onclick="runCustomControl(\\'' + cc.id + '\\')">' +
+        '<span onclick="event.stopPropagation();removeCustomControl(\\'' + cc.id + '\\')" style="position:absolute;top:6px;right:8px;font-size:11px;opacity:.6;padding:2px 5px">✕</span>' +
+        '<span class="ci">' + escHtml(cc.emoji || "⚡") + '</span>' +
+        '<span>' + escHtml(cc.label) + '</span>' +
+        '<span class="cs">' + escHtml(cc.sub || "Control dinámico") + '</span>' +
+      '</button>'
+    ).join("") +
   '</div></div>';
 
   // Página 3: SOLO Apps y Juegos (tamaño por tarjeta + escala global para tablet/celular)
@@ -4029,17 +4119,40 @@ function attachConsoleAppHandlers() {
           return;
         }
         ev.preventDefault();
+        ev.stopPropagation();
         const dragId = btn.getAttribute("data-app-id");
+        const rect = btn.getBoundingClientRect();
+        const offsetX = ev.clientX - rect.left;
+        const offsetY = ev.clientY - rect.top;
+        const car = document.getElementById("carousel");
+        if (car) car.style.overflowX = "hidden";
+
+        // Crea un clon flotante que sigue el dedo exactamente como en iOS / Android
+        const ghost = btn.cloneNode(true);
+        ghost.style.position = "fixed";
+        ghost.style.left = rect.left + "px";
+        ghost.style.top = rect.top + "px";
+        ghost.style.width = rect.width + "px";
+        ghost.style.height = rect.height + "px";
+        ghost.style.margin = "0";
+        ghost.style.zIndex = "9999";
+        ghost.style.pointerEvents = "none";
+        ghost.style.animation = "none";
+        ghost.style.transform = "scale(1.07)";
+        ghost.style.boxShadow = "0 18px 42px rgba(0,0,0,.6), 0 0 0 2px #38bdf8";
+        document.body.appendChild(ghost);
         btn.classList.add("dragging-app");
-        try { btn.setPointerCapture(ev.pointerId); } catch {}
+        if (navigator.vibrate) navigator.vibrate(15);
+
         let lastTargetEl = null;
         const clearHighlight = () => {
           if (lastTargetEl) { lastTargetEl.classList.remove("drop-target"); lastTargetEl = null; }
         };
         const onMove = (mvEv) => {
-          btn.style.pointerEvents = "none";
+          mvEv.preventDefault();
+          ghost.style.left = (mvEv.clientX - offsetX) + "px";
+          ghost.style.top = (mvEv.clientY - offsetY) + "px";
           const hit = document.elementFromPoint(mvEv.clientX, mvEv.clientY)?.closest(".app-card[data-app-id]");
-          btn.style.pointerEvents = "";
           if (hit !== lastTargetEl) {
             clearHighlight();
             if (hit && hit.getAttribute("data-app-id") !== dragId) {
@@ -4049,13 +4162,13 @@ function attachConsoleAppHandlers() {
           }
         };
         const onUp = (upEv) => {
-          btn.removeEventListener("pointermove", onMove);
-          btn.removeEventListener("pointerup", onUp);
-          btn.removeEventListener("pointercancel", onUp);
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (car) car.style.overflowX = "";
+          ghost.remove();
           btn.classList.remove("dragging-app");
-          btn.style.pointerEvents = "none";
           const hit = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest(".app-card[data-app-id]");
-          btn.style.pointerEvents = "";
           clearHighlight();
           const targetId = hit?.getAttribute("data-app-id");
           if (!targetId || targetId === dragId || !state?.config?.apps) return;
@@ -4065,15 +4178,15 @@ function attachConsoleAppHandlers() {
           if (fromIdx < 0 || toIdx < 0) return;
           const [moved] = apps.splice(fromIdx, 1);
           apps.splice(toIdx, 0, moved);
-          if (navigator.vibrate) navigator.vibrate(22);
+          if (navigator.vibrate) navigator.vibrate(25);
           state.config.apps = apps;
           render();
-          showToast("✓ Orden de apps guardado");
+          showToast("✓ Posición guardada");
           saveConfig({ ...state.config, apps });
         };
-        btn.addEventListener("pointermove", onMove);
-        btn.addEventListener("pointerup", onUp);
-        btn.addEventListener("pointercancel", onUp);
+        window.addEventListener("pointermove", onMove, { passive: false });
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       });
     });
     return;
@@ -4444,6 +4557,8 @@ function syncTopBarByPage() {
   const isLaptop = activeDevice === "laptop";
   document.getElementById("btnEdit").style.display = isLaptop && currentPage === 0 ? "" : "none";
   document.getElementById("btnMarket").style.display = isLaptop && currentPage === 0 ? "" : "none";
+  const addCtrlBtn = document.getElementById("btnAddControlTop");
+  if (addCtrlBtn) addCtrlBtn.style.display = isLaptop && currentPage === 1 ? "" : "none";
   document.getElementById("btnAddAppTop").style.display = isLaptop && currentPage === 2 ? "" : "none";
   const ordBtn = document.getElementById("btnOrderApps");
   if (ordBtn) {
@@ -4618,9 +4733,82 @@ function toggleAlertsEnabled() {
   }
 }
 
-function runScene(sceneId) {
-  showToast("✨ Ejecutando escena...");
-  apiAction({ type: "run_scene", scene: sceneId });
+const DYNAMIC_CONTROLS_CATALOG = [
+  { id: "mode_uni", emoji: "🎓", label: "Modo Universidad", sub: "Chrome · Archivos · 85%", actionType: "run_scene", actionArg: "uni" },
+  { id: "mode_night", emoji: "🌆", label: "Modo Casa / Noche", sub: "Brillo 25% · Música", actionType: "run_scene", actionArg: "night" },
+  { id: "mode_present", emoji: "📽️", label: "Modo Presentación", sub: "Brillo 100% · Mic OFF", actionType: "run_scene", actionArg: "present" },
+  { id: "media_pause", emoji: "⏯️", label: "Pausar / Play", sub: "Control multimedia", actionType: "media", actionArg: "play_pause" },
+  { id: "media_next", emoji: "⏭️", label: "Siguiente pista", sub: "Saltar canción", actionType: "media", actionArg: "next" },
+  { id: "vol_mute", emoji: "🔇", label: "Silenciar Audio", sub: "Mute rápido PC", actionType: "media", actionArg: "vol_mute" },
+  { id: "vol_up", emoji: "🔊", label: "Subir Volumen", sub: "Audio +", actionType: "media", actionArg: "vol_up" },
+  { id: "vol_down", emoji: "🔉", label: "Bajar Volumen", sub: "Audio −", actionType: "media", actionArg: "vol_down" },
+  { id: "task_mgr", emoji: "📊", label: "Admin. Tareas", sub: "Procesos Windows", actionType: "hotkey", actionArg: "task_manager" },
+  { id: "open_github", emoji: "🐙", label: "GitHub", sub: "Abrir repositorios", actionType: "launch_url", actionArg: "https://github.com" },
+  { id: "open_chatgpt", emoji: "💬", label: "ChatGPT Web", sub: "Abrir en navegador", actionType: "launch_url", actionArg: "https://chatgpt.com" },
+];
+
+function toggleControlPicker(open) {
+  document.getElementById("controlPickerModal").classList.toggle("open", open);
+  if (open) renderControlPicker();
+}
+
+function renderControlPicker() {
+  if (!state) return;
+  const activeIds = new Set((state.config.customControls || []).map((c) => c.id));
+  document.getElementById("controlPickerGrid").innerHTML = DYNAMIC_CONTROLS_CATALOG.map((c) => {
+    const on = activeIds.has(c.id);
+    return '<div class="mkt-item">' +
+      '<div><div style="font-size:20px">' + c.emoji + '</div>' +
+      '<div style="font-size:13.5px;font-weight:700;margin-top:4px">' + c.label + '</div>' +
+      '<div class="metric-sub">' + c.sub + '</div></div>' +
+      '<button class="chip ' + (on ? "on" : "") + '" style="justify-content:center" onclick="toggleDynamicControl(\\'' + c.id + '\\')">' + (on ? "✓ En Controles (Quitar)" : "+ Añadir a Controles") + '</button>' +
+    '</div>';
+  }).join("");
+}
+
+function toggleDynamicControl(id) {
+  if (!state) return;
+  const list = [...(state.config.customControls || [])];
+  const idx = list.findIndex((c) => c.id === id);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  } else {
+    const item = DYNAMIC_CONTROLS_CATALOG.find((c) => c.id === id);
+    if (item) list.push({ ...item });
+  }
+  saveConfig({ ...state.config, customControls: list }).then(() => renderControlPicker());
+}
+
+function removeCustomControl(id) {
+  if (!state) return;
+  const list = (state.config.customControls || []).filter((c) => c.id !== id);
+  showToast("Control quitado");
+  saveConfig({ ...state.config, customControls: list });
+}
+
+function runCustomControl(id) {
+  const item = (state?.config?.customControls || []).find((c) => c.id === id);
+  if (!item) return;
+  if (item.actionType === "run_scene") runScene(item.actionArg);
+  else if (item.actionType === "media") apiAction({ type: "media", action: item.actionArg });
+  else if (item.actionType === "hotkey") apiAction({ type: "hotkey", key: item.actionArg });
+  else if (item.actionType === "launch_url") apiAction({ type: "launch_app", name: item.label, target: item.actionArg, display: targetMonitor });
+}
+
+async function runScene(sceneId) {
+  showToast("✨ Ajustando escena...");
+  try {
+    const r = await fetch("/api/deck/action?t=" + encodeURIComponent(T), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "run_scene", scene: sceneId }),
+    });
+    const d = await r.json();
+    if (d?.ok) showToast("✓ " + (d.scene || "Escena") + (d.summary ? ": " + d.summary : ""));
+    fetchState(true);
+  } catch {
+    showToast("Error al ejecutar escena");
+  }
 }
 
 function fireInputAction(payload) {
