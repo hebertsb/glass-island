@@ -327,6 +327,11 @@ function normalizeDeckConfig(raw) {
             // Descarta iconos genéricos vacíos de Windows (<1450 chars) para forzar logo oficial de alta resolución
             const rawIcon = typeof a.iconDataUrl === "string" ? a.iconDataUrl : "";
             const cleanIcon = rawIcon.length >= 1450 ? rawIcon : "";
+            const rawSize = ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1";
+            const defW = rawSize === "2x1" || rawSize === "2x2" ? 2 : 1;
+            const defH = rawSize === "2x2" ? 2 : 1;
+            const w = typeof a.w === "number" && a.w >= 1 && a.w <= 6 ? Math.floor(a.w) : defW;
+            const h = typeof a.h === "number" && a.h >= 1 && a.h <= 4 ? Math.floor(a.h) : defH;
             return {
               id: String(a.id || `app_${idx}`),
               name: String(a.name).slice(0, 36),
@@ -335,12 +340,16 @@ function normalizeDeckConfig(raw) {
               defaultDisplay: ["auto", "primary", "secondary"].includes(a.defaultDisplay)
                 ? a.defaultDisplay
                 : "auto",
-              size: ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1",
+              size: `${w}x${h}`,
+              w,
+              h,
+              col: typeof a.col === "number" && a.col >= 0 && a.col < 12 ? Math.floor(a.col) : null,
+              row: typeof a.row === "number" && a.row >= 0 && a.row < 20 ? Math.floor(a.row) : null,
               slot: typeof a.slot === "number" && a.slot >= 0 && a.slot < 48 ? Math.floor(a.slot) : null,
               svgKey: brand,
             };
           })
-      : DEFAULT_DECK_APPS.map((a, idx) => ({ ...a, size: "1x1", slot: idx }));
+      : DEFAULT_DECK_APPS.map((a, idx) => ({ ...a, size: "1x1", w: 1, h: 1, col: null, row: null, slot: idx }));
 
   const customControls = Array.isArray(src.customControls)
     ? src.customControls
@@ -2834,14 +2843,22 @@ function buildGlassDeckHtml(token) {
     background: rgba(255, 255, 255, 0.045); border-color: rgba(148, 163, 184, 0.22);
   }
   .empty-slot.drop-target {
-    background: rgba(56, 189, 248, 0.22) !important; border: 2px dashed var(--cyan) !important;
-    transform: scale(1.03);
+    background: rgba(56, 189, 248, 0.24) !important; border: 2px dashed var(--cyan) !important;
+    transform: scale(1.02);
   }
-  .app-card { justify-content: center; }
-  .app-card.as-2x1 { grid-column: span 2; flex-direction: row; justify-content: flex-start; padding: 18px 20px; gap: 14px; }
-  .app-card.as-2x1 span.nm { text-align: left; font-size: 15px; }
-  .app-card.as-2x2 { grid-column: span 2; grid-row: span 2; padding: 26px 16px; gap: 12px; }
-  .app-card.as-2x2 span.nm { font-size: 16px; }
+  .empty-slot.drop-blocked {
+    background: rgba(251, 113, 133, 0.22) !important; border: 2px dashed var(--rose) !important;
+  }
+  .app-resize-handle {
+    position: absolute; right: 6px; bottom: 6px; width: 28px; height: 28px; z-index: 6;
+    border-radius: 9px; background: rgba(56,189,248,.26); border: 1.5px solid rgba(56,189,248,.75);
+    display: grid; place-items: center; font-size: 13px; color: #e0f2fe; cursor: nwse-resize; touch-action: none;
+  }
+  .app-card { justify-content: center; z-index: 2; }
+  .app-card.as-wide { flex-direction: row; justify-content: flex-start; padding: 18px 20px; gap: 14px; }
+  .app-card.as-wide span.nm { text-align: left; font-size: 15px; }
+  .app-card.as-big { padding: 26px 16px; gap: 12px; }
+  .app-card.as-big span.nm { font-size: 16px; }
 
   /* Escenas de 1 toque + Touchpad y Teclado inalámbrico */
   .scenes-strip {
@@ -3871,56 +3888,88 @@ function renderLaptopPages() {
     ).join("") +
   '</div></div>';
 
-  // Página 3: Canvas libre de Apps y Juegos (puedes ubicar cada app en cualquier casilla libre)
+  // Página 3: Canvas libre 2D exacto (sin huecos saltados, highlight multi-celda y estiramiento desde esquina)
   const apps = state?.config?.apps || [];
   const aScale = state?.config?.appsScale || "md";
-  const baseIcoPx = aScale === "lg" ? 56 : aScale === "sm" ? 36 : 44;
-  const totalSlots = Math.max(24, apps.length + 8);
-  const slotMap = new Map();
-  const unslotted = [];
+  const isNarrow = window.innerWidth <= 720;
+  const cols = isNarrow
+    ? (aScale === "lg" ? 3 : 4)
+    : (aScale === "lg" ? 4 : aScale === "sm" ? 7 : 6);
+  const baseIcoPx = aScale === "lg" ? 54 : aScale === "sm" ? 36 : 44;
+
+  // Empaqueta o respeta coordenadas (col, row, w, h) sin colisiones ni huecos saltados
+  const occ = new Set();
+  const markOcc = (c, r, w, h) => {
+    for (let rr = r; rr < r + h; rr += 1) {
+      for (let cc = c; cc < c + w; cc += 1) occ.add(cc + "," + rr);
+    }
+  };
+  const fitsAt = (c, r, w, h) => {
+    if (c < 0 || r < 0 || c + w > cols) return false;
+    for (let rr = r; rr < r + h; rr += 1) {
+      for (let cc = c; cc < c + w; cc += 1) {
+        if (occ.has(cc + "," + rr)) return false;
+      }
+    }
+    return true;
+  };
+  const placed = [];
+  let maxRow = 4;
   for (const a of apps) {
-    if (typeof a.slot === "number" && a.slot >= 0 && a.slot < totalSlots && !slotMap.has(a.slot)) {
-      slotMap.set(a.slot, a);
-    } else {
-      unslotted.push(a);
+    const w = Math.min(cols, Math.max(1, Number(a.w) || (a.size === "2x1" || a.size === "2x2" ? 2 : 1)));
+    const h = Math.min(4, Math.max(1, Number(a.h) || (a.size === "2x2" ? 2 : 1)));
+    let c = typeof a.col === "number" ? Math.min(cols - w, Math.max(0, a.col)) : null;
+    let r = typeof a.row === "number" ? Math.max(0, a.row) : null;
+    if (c === null || r === null || !fitsAt(c, r, w, h)) {
+      let found = false;
+      for (let rr = 0; rr < 30 && !found; rr += 1) {
+        for (let cc = 0; cc <= cols - w && !found; cc += 1) {
+          if (fitsAt(cc, rr, w, h)) { c = cc; r = rr; found = true; }
+        }
+      }
+      if (!found) { c = 0; r = maxRow; }
+    }
+    markOcc(c, r, w, h);
+    a.col = c; a.row = r; a.w = w; a.h = h;
+    if (r + h > maxRow) maxRow = r + h;
+    placed.push({ a, c, r, w, h });
+  }
+  const totalRows = Math.max(appsEditMode ? 5 : 4, maxRow + (appsEditMode ? 1 : 0));
+
+  const bgCells = [];
+  if (appsEditMode) {
+    for (let r = 0; r < totalRows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        bgCells.push(
+          '<div class="empty-slot editing" data-cell-c="' + c + '" data-cell-r="' + r + '" style="grid-column:' + (c + 1) + ';grid-row:' + (r + 1) + '"></div>',
+        );
+      }
     }
   }
-  let nextFree = 0;
-  for (const a of unslotted) {
-    while (slotMap.has(nextFree)) nextFree += 1;
-    slotMap.set(nextFree, a);
-    a.slot = nextFree;
-    nextFree += 1;
-  }
-  const slotCells = [];
-  for (let s = 0; s < totalSlots; s += 1) {
-    const a = slotMap.get(s);
-    if (a) {
-      const disp = a.defaultDisplay === "auto" ? targetMonitor : a.defaultDisplay;
-      const badge = disp === "secondary" ? "M2" : "M1";
-      const aSize = ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1";
-      const icoPx = aSize === "2x2" ? baseIcoPx + 20 : aSize === "2x1" ? baseIcoPx + 8 : baseIcoPx;
-      const bKey = a.svgKey || "";
-      const st = BRAND_STYLE[bKey] || {};
-      const styleAttr = st.bg ? ' style="--tile-bg:' + st.bg + ';--tile-bd:' + st.bd + '"' : "";
-      const ico = renderAppVisual(a, icoPx);
-      const delBadge = appsEditMode ? '<span class="app-del-badge" data-del-app="' + a.id + '">✕</span>' : "";
-      slotCells.push(
-        '<button class="app-card as-' + aSize + (appsEditMode ? " jiggle" : "") + '" data-app-id="' + a.id + '" data-slot="' + s + '" data-app-disp="' + disp + '"' + styleAttr + '>' +
-          delBadge +
-          '<span class="mon-badge">' + badge + '</span>' + ico +
-          '<span class="nm">' + escHtml(a.name) + '</span>' +
-        '</button>',
-      );
-    } else {
-      slotCells.push(
-        '<div class="empty-slot' + (appsEditMode ? " editing" : "") + '" data-slot="' + s + '"></div>',
-      );
-    }
-  }
+  const appCardsHtml = placed.map(({ a, c, r, w, h }) => {
+    const disp = a.defaultDisplay === "auto" ? targetMonitor : a.defaultDisplay;
+    const badge = disp === "secondary" ? "M2" : "M1";
+    const icoPx = h >= 2 ? baseIcoPx + 18 : w >= 2 ? baseIcoPx + 6 : baseIcoPx;
+    const shapeCls = h >= 2 ? " as-big" : w >= 2 ? " as-wide" : "";
+    const bKey = a.svgKey || "";
+    const st = BRAND_STYLE[bKey] || {};
+    const styleStr =
+      'grid-column:' + (c + 1) + ' / span ' + w + ';grid-row:' + (r + 1) + ' / span ' + h + ';' +
+      (st.bg ? '--tile-bg:' + st.bg + ';--tile-bd:' + st.bd + ';' : '');
+    const ico = renderAppVisual(a, icoPx);
+    const delBadge = appsEditMode ? '<span class="app-del-badge" data-del-app="' + a.id + '">✕</span>' : "";
+    const resizeBadge = appsEditMode ? '<span class="app-resize-handle" data-resize-app="' + a.id + '" title="Arrastra para estirar">⤡</span>' : "";
+    return '<button class="app-card' + shapeCls + (appsEditMode ? " jiggle" : "") + '" data-app-id="' + a.id + '" data-c="' + c + '" data-r="' + r + '" data-w="' + w + '" data-h="' + h + '" data-app-disp="' + disp + '" style="' + styleStr + '">' +
+      delBadge +
+      '<span class="mon-badge">' + badge + '</span>' + ico +
+      '<span class="nm">' + escHtml(a.name) + '</span>' +
+      resizeBadge +
+    '</button>';
+  }).join("");
+
   const p3 = '<div class="page">' +
-    '<div class="deck-canvas scale-' + aScale + '" id="consoleAppsGrid">' +
-      slotCells.join("") +
+    '<div class="deck-canvas scale-' + aScale + '" id="consoleAppsGrid" data-cols="' + cols + '" data-rows="' + totalRows + '">' +
+      bgCells.join("") + appCardsHtml +
     '</div>' +
   '</div>';
 
@@ -4101,9 +4150,12 @@ function openAppOptions(appId) {
 
 function setAppTileSize(appId, size) {
   if (!state) return;
-  const apps = state.config.apps.map((a) => (a.id === appId ? { ...a, size } : a));
+  const [wStr, hStr] = String(size || "1x1").split("x");
+  const w = Math.max(1, Number(wStr) || 1);
+  const h = Math.max(1, Number(hStr) || 1);
+  const apps = state.config.apps.map((a) => (a.id === appId ? { ...a, size, w, h } : a));
   closeAppOptions();
-  showToast("Tamaño de app: " + size);
+  showToast("Tamaño de app: " + w + "×" + h);
   saveConfig({ ...state.config, apps });
 }
 
@@ -4156,8 +4208,97 @@ function attachConsoleAppHandlers() {
   if (!grid) return;
 
   if (appsEditMode) {
+    const cols = Number(grid.getAttribute("data-cols") || 6);
+    const rows = Number(grid.getAttribute("data-rows") || 5);
+    const cellMetrics = () => {
+      const gr = grid.getBoundingClientRect();
+      const firstCell = grid.querySelector(".empty-slot[data-cell-c='0'][data-cell-r='0']");
+      const cr = firstCell ? firstCell.getBoundingClientRect() : { width: gr.width / cols, height: 112 };
+      const gapX = cols > 1 ? Math.max(0, (gr.width - cr.width * cols) / (cols - 1)) : 0;
+      const stepX = cr.width + gapX;
+      const stepY = cr.height + 14;
+      return { gr, cr, stepX, stepY };
+    };
+    const isAreaFree = (dragId, c, r, w, h) => {
+      if (c < 0 || r < 0 || c + w > cols || r + h > rows + 2) return false;
+      for (const other of (state?.config?.apps || [])) {
+        if (other.id === dragId) continue;
+        const oc = Number(other.col ?? 0), or_ = Number(other.row ?? 0);
+        const ow = Number(other.w ?? 1), oh = Number(other.h ?? 1);
+        const overlap = c < oc + ow && c + w > oc && r < or_ + oh && r + h > or_;
+        if (overlap) return false;
+      }
+      return true;
+    };
+    const clearFootprint = () => {
+      grid.querySelectorAll(".empty-slot.drop-target, .empty-slot.drop-blocked").forEach((el) => {
+        el.classList.remove("drop-target", "drop-blocked");
+      });
+    };
+    const paintFootprint = (c, r, w, h, ok) => {
+      clearFootprint();
+      const cls = ok ? "drop-target" : "drop-blocked";
+      for (let rr = r; rr < r + h; rr += 1) {
+        for (let cc = c; cc < c + w; cc += 1) {
+          const cell = grid.querySelector('.empty-slot[data-cell-c="' + cc + '"][data-cell-r="' + rr + '"]');
+          if (cell) cell.classList.add(cls);
+        }
+      }
+    };
+
+    // 1) Estirar desde la esquina inferior derecha (⤡) hasta el tamaño w×h deseado
+    grid.querySelectorAll("[data-resize-app]").forEach((handle) => {
+      handle.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const appId = handle.getAttribute("data-resize-app");
+        const card = handle.closest(".app-card[data-app-id]");
+        if (!card) return;
+        const c0 = Number(card.getAttribute("data-c") || 0);
+        const r0 = Number(card.getAttribute("data-r") || 0);
+        let curW = Number(card.getAttribute("data-w") || 1);
+        let curH = Number(card.getAttribute("data-h") || 1);
+        const car = document.getElementById("carousel");
+        if (car) car.style.overflowX = "hidden";
+        const { gr, stepX, stepY } = cellMetrics();
+        paintFootprint(c0, r0, curW, curH, true);
+
+        const onMove = (mvEv) => {
+          mvEv.preventDefault();
+          const relX = mvEv.clientX - (gr.left + c0 * stepX);
+          const relY = mvEv.clientY - (gr.top + r0 * stepY);
+          const nextW = Math.max(1, Math.min(cols - c0, Math.ceil(relX / stepX)));
+          const nextH = Math.max(1, Math.min(3, Math.ceil(relY / stepY)));
+          const ok = isAreaFree(appId, c0, r0, nextW, nextH);
+          paintFootprint(c0, r0, nextW, nextH, ok);
+          if (ok) { curW = nextW; curH = nextH; }
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (car) car.style.overflowX = "";
+          clearFootprint();
+          if (!state?.config?.apps) return;
+          const apps = state.config.apps.map((a) =>
+            a.id === appId ? { ...a, w: curW, h: curH, size: curW + "x" + curH } : a,
+          );
+          if (navigator.vibrate) navigator.vibrate(20);
+          state.config.apps = apps;
+          render();
+          showToast("✓ Tamaño ajustado: " + curW + "×" + curH);
+          saveConfig({ ...state.config, apps });
+        };
+        window.addEventListener("pointermove", onMove, { passive: false });
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+    });
+
+    // 2) Arrastrar cualquier app marcando TODOS los cuadros (w×h) que ocupa
     grid.querySelectorAll(".app-card[data-app-id]").forEach((btn) => {
       btn.addEventListener("pointerdown", (ev) => {
+        if (ev.target.closest("[data-resize-app]")) return;
         const delBtn = ev.target.closest("[data-del-app]");
         if (delBtn) {
           ev.stopPropagation();
@@ -4168,13 +4309,17 @@ function attachConsoleAppHandlers() {
         ev.preventDefault();
         ev.stopPropagation();
         const dragId = btn.getAttribute("data-app-id");
+        const w = Number(btn.getAttribute("data-w") || 1);
+        const h = Number(btn.getAttribute("data-h") || 1);
+        const origC = Number(btn.getAttribute("data-c") || 0);
+        const origR = Number(btn.getAttribute("data-r") || 0);
         const rect = btn.getBoundingClientRect();
         const offsetX = ev.clientX - rect.left;
         const offsetY = ev.clientY - rect.top;
         const car = document.getElementById("carousel");
         if (car) car.style.overflowX = "hidden";
+        const { gr, stepX, stepY } = cellMetrics();
 
-        // Crea un clon flotante que sigue el dedo exactamente como en iOS / Android
         const ghost = btn.cloneNode(true);
         ghost.style.position = "fixed";
         ghost.style.left = rect.left + "px";
@@ -4185,48 +4330,39 @@ function attachConsoleAppHandlers() {
         ghost.style.zIndex = "9999";
         ghost.style.pointerEvents = "none";
         ghost.style.animation = "none";
-        ghost.style.transform = "scale(1.07)";
+        ghost.style.transform = "scale(1.04)";
         ghost.style.boxShadow = "0 18px 42px rgba(0,0,0,.6), 0 0 0 2px #38bdf8";
         document.body.appendChild(ghost);
         btn.classList.add("dragging-app");
         if (navigator.vibrate) navigator.vibrate(15);
 
-        let lastTargetEl = null;
-        const clearHighlight = () => {
-          if (lastTargetEl) { lastTargetEl.classList.remove("drop-target"); lastTargetEl = null; }
-        };
+        let dropC = origC, dropR = origR, dropOk = true;
+        paintFootprint(origC, origR, w, h, true);
+
         const onMove = (mvEv) => {
           mvEv.preventDefault();
-          ghost.style.left = (mvEv.clientX - offsetX) + "px";
-          ghost.style.top = (mvEv.clientY - offsetY) + "px";
-          const hit = document.elementFromPoint(mvEv.clientX, mvEv.clientY)?.closest("[data-slot]");
-          if (hit !== lastTargetEl) {
-            clearHighlight();
-            if (hit && hit.getAttribute("data-app-id") !== dragId) {
-              hit.classList.add("drop-target");
-              lastTargetEl = hit;
-            }
-          }
+          const gx = mvEv.clientX - offsetX;
+          const gy = mvEv.clientY - offsetY;
+          ghost.style.left = gx + "px";
+          ghost.style.top = gy + "px";
+          const candC = Math.max(0, Math.min(cols - w, Math.round((gx - gr.left) / stepX)));
+          const candR = Math.max(0, Math.min(rows - 1, Math.round((gy - gr.top) / stepY)));
+          const ok = isAreaFree(dragId, candC, candR, w, h);
+          dropC = candC; dropR = candR; dropOk = ok;
+          paintFootprint(candC, candR, w, h, ok);
         };
-        const onUp = (upEv) => {
+        const onUp = () => {
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onUp);
           if (car) car.style.overflowX = "";
           ghost.remove();
           btn.classList.remove("dragging-app");
-          const hit = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest("[data-slot]");
-          clearHighlight();
-          if (!hit || !state?.config?.apps) return;
-          const targetSlot = Number(hit.getAttribute("data-slot"));
-          const sourceSlot = Number(btn.getAttribute("data-slot"));
-          if (!Number.isFinite(targetSlot) || targetSlot === sourceSlot) return;
-          const apps = state.config.apps.map((a) => ({ ...a }));
-          const dragged = apps.find((a) => a.id === dragId);
-          if (!dragged) return;
-          const occupant = apps.find((a) => a.id !== dragId && a.slot === targetSlot);
-          dragged.slot = targetSlot;
-          if (occupant) occupant.slot = sourceSlot;
+          clearFootprint();
+          if (!dropOk || (dropC === origC && dropR === origR) || !state?.config?.apps) return;
+          const apps = state.config.apps.map((a) =>
+            a.id === dragId ? { ...a, col: dropC, row: dropR } : a,
+          );
           if (navigator.vibrate) navigator.vibrate(25);
           state.config.apps = apps;
           render();
