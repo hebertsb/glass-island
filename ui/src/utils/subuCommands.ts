@@ -946,6 +946,76 @@ export async function executeSubuCommand(
     }
   }
 
+  // 0e0. Tool MCP: Automatización de tu Web Hub Open Source por voz o comando directo
+  if (/\b(?:mi\s+web|la\s+web|catalogo|catálogo|opendev|web\s+de\s+software|web\s+de\s+proyectos)\b/.test(q)) {
+    // 1) Cambiar tema cromático de la web
+    if (/\b(?:tema|color|colores|estilo|ambiente)\b/.test(q)) {
+      const themeMap: Array<[RegExp, string, string]> = [
+        [/solar|citrus|naranja|mandarina/, "solar-citrus", "Solar Citrus"],
+        [/prism|oceano|océano|azul|cobalto/, "ocean-prism", "Ocean Prism"],
+        [/mint|menta|verde|esmeralda/, "mint-studio", "Mint Studio"],
+        [/berry|fucsia|rosa|morado|violeta/, "berry-pop", "Berry Pop"],
+        [/neon|neón|oscuro|obsidian|nocturno/, "obsidian-neon", "Obsidian Neon"],
+        [/aurora|claro|blanco|pearl/, "aurora-pearl", "Aurora Pearl"],
+      ];
+      const hit = themeMap.find(([rx]) => rx.test(q));
+      if (hit) {
+        const res = await api?.hub_tool?.("cambiar_tema_web", { theme: hit[1], publish: true });
+        if (res?.ok) {
+          return {
+            ok: true,
+            reply: `Listo, ${boss}. Cambié el tema de tu web a ${hit[2]}. ${(res.deploy as { note?: string })?.note || ""}`.trim(),
+          };
+        }
+        return { ok: false, reply: String(res?.error || "No pude cambiar el tema de tu web.") };
+      }
+    }
+
+    // 2) Agregar repositorio de GitHub (por URL en el texto o desde el portapapeles)
+    if (/\b(?:agrega|agregar|sube|subir|añade|anade|anadir|suma|sumar)\b/.test(q)) {
+      const urlMatch = rawInput.match(/https?:\/\/github\.com\/[^\s]+/i);
+      const repoUrl = urlMatch ? urlMatch[0] : "clipboard";
+      const res = await api?.hub_tool?.("agregar_proyecto_desde_github", {
+        repo_url: repoUrl,
+        publish: true,
+      });
+      if (res?.ok) {
+        const p = res.project as { name?: string; badge?: string } | undefined;
+        const dep = res.deploy as { note?: string } | undefined;
+        return {
+          ok: true,
+          reply: `Listo, ${boss}. Agregué ${p?.name || "el proyecto"} (${p?.badge || "Open Source"}) a tu catálogo. ${dep?.note || ""}`.trim(),
+        };
+      }
+      return {
+        ok: false,
+        reply: String(res?.error || "Copia el link de GitHub al portapapeles o dímelo para agregarlo a tu web."),
+      };
+    }
+
+    // 3) Listar proyectos en la web
+    if (/\b(?:que\s+proyectos|qué\s+proyectos|lista|listar|cuantos|cuántos|mostrar|ver)\b/.test(q)) {
+      const res = await api?.hub_tool?.("listar_proyectos", {});
+      if (res?.ok && Array.isArray(res.projects)) {
+        const names = (res.projects as Array<{ name: string }>).map((p) => p.name).join(", ");
+        return {
+          ok: true,
+          reply: `Tenés ${res.total} proyectos en tu web (tema ${res.theme}): ${names}.`,
+        };
+      }
+      return { ok: false, reply: String(res?.error || "No pude leer tu catálogo.") };
+    }
+
+    // 4) Publicar / actualizar cambios pendientes en la web
+    if (/\b(?:publica|publicar|actualiza|actualizar|despliega|desplegar|subir\s+cambios)\b/.test(q)) {
+      const res = await api?.hub_tool?.("publicar_web", {});
+      if (res?.ok) {
+        return { ok: true, reply: `Listo, ${boss}. ${String(res.note || "Tu web fue actualizada.")}` };
+      }
+      return { ok: false, reply: String(res?.error || "No pude publicar los cambios de tu web.") };
+    }
+  }
+
   // 0e. Tool: Cerrar ventana activa ("cierra esta ventana", "cierra esto") o cualquier app ("cierra YouTube")
   if (/^(?:cierra|cerrar|cerrame|cerra)\s+(?:esta\s+ventana|esto|la\s+ventana\s+activa|eso)$/.test(q)) {
     const res = await api?.close_active_window?.();

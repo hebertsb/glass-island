@@ -96,6 +96,7 @@ const api = {
   glassmesh_send_clip: (peerId, text) => ipcRenderer.invoke("island:glassmesh-send-clip", peerId, text),
   claude_hook_status: () => ipcRenderer.invoke("island:claude-hook-status"),
   claude_hook_toggle: (enable) => ipcRenderer.invoke("island:claude-hook-toggle", enable),
+  hub_tool: (toolName, args) => ipcRenderer.invoke("island:hub-tool", toolName, args),
   glassdrop_sync: (files) => ipcRenderer.invoke("island:glassdrop-sync", files),
   glassdeck_get_config: () => ipcRenderer.invoke("island:glassdeck-get-config"),
   glassdeck_save_config: (deckCfg) => ipcRenderer.invoke("island:glassdeck-save-config", deckCfg),

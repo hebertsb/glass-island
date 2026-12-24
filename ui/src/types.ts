@@ -451,6 +451,7 @@ export interface GlassIslandApi {
   glassmesh_send_clip?: (peerId: string, text?: string) => Promise<{ ok: boolean; error?: string }>;
   claude_hook_status?: () => Promise<{ installed: boolean; settingsPath?: string }>;
   claude_hook_toggle?: (enable: boolean) => Promise<{ ok: boolean; installed: boolean; error?: string }>;
+  hub_tool?: (toolName: string, args?: Record<string, unknown>) => Promise<Record<string, unknown>>;
   glassdrop_sync: (files: ShelfFile[]) => Promise<boolean>;
   glassdeck_get_config?: () => Promise<GlassDeckConfig>;
   glassdeck_save_config?: (deckCfg: GlassDeckConfig) => Promise<{ ok: boolean; config?: GlassDeckConfig }>;

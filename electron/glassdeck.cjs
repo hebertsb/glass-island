@@ -2002,35 +2002,39 @@ function createGlassDeckController(deps) {
     };
   }
 
+  async function resolveAppIcon(lnkPath, targetPath) {
+    const lnk = String(lnkPath || "").trim();
+    const tgt = String(targetPath || "").trim();
+    let url = await resolveIconDataUrl(lnk || tgt);
+    if (!url && lnk && tgt && lnk !== tgt) {
+      url = await resolveIconDataUrl(tgt);
+    }
+    return url || "";
+  }
+
+  // Precalienta en segundo plano la lista de apps instaladas para que "+ App de Laptop" abra en <50 ms
+  setTimeout(() => {
+    deps.listInstalledApps?.().catch(() => {});
+  }, 3500);
+
   async function listLaptopApps() {
     const raw = (await deps.listInstalledApps?.().catch(() => [])) || [];
-    const items = Array.isArray(raw) ? raw.slice(0, 220) : [];
+    const items = Array.isArray(raw) ? raw.slice(0, 300) : [];
     const list = [];
-    const chunkSize = 10;
-    for (let i = 0; i < items.length; i += chunkSize) {
-      const chunk = items.slice(i, i + chunkSize);
-      const resolvedChunk = await Promise.all(
-        chunk.map(async (item) => {
-          const name = String(item?.name || "").trim();
-          const target = String(item?.exePath || item?.target || "").trim();
-          const lnkPath = String(item?.lnkPath || "").trim();
-          if (!name || !target) return null;
-          let iconDataUrl = await resolveIconDataUrl(lnkPath || target);
-          if (!iconDataUrl && lnkPath && lnkPath !== target) {
-            iconDataUrl = await resolveIconDataUrl(target);
-          }
-          return {
-            name,
-            target,
-            lnkPath,
-            iconDataUrl,
-            svgKey: inferBrandKey({ name, target }),
-          };
-        }),
-      );
-      for (const r of resolvedChunk) {
-        if (r) list.push(r);
-      }
+    for (const item of items) {
+      const name = String(item?.name || "").trim();
+      const target = String(item?.exePath || item?.target || "").trim();
+      const lnkPath = String(item?.lnkPath || "").trim();
+      if (!name || !target) continue;
+      // Usa únicamente iconos ya cacheados en memoria (0 ms); los faltantes se cargan bajo demanda (lazy)
+      const cachedIcon = iconCache.get(lnkPath) || iconCache.get(target) || "";
+      list.push({
+        name,
+        target,
+        lnkPath,
+        iconDataUrl: cachedIcon,
+        svgKey: inferBrandKey({ name, target }),
+      });
     }
     return list;
   }
@@ -2186,6 +2190,7 @@ function createGlassDeckController(deps) {
     buildState,
     handleAction,
     listLaptopApps,
+    resolveAppIcon,
     buildGlassDeckHtml,
   };
 }
@@ -3617,34 +3622,62 @@ function runPowerAction(key, needsConfirm) {
   showToast("⚡ Ejecutando: " + (labels[key] || key));
 }
 
+let installedAppsLoading = false;
+
 async function toggleAppPicker(open) {
   document.getElementById("appPickerModal").classList.toggle("open", open);
   if (open) {
+    const inp = document.getElementById("appSearchInput");
+    if (installedAppsCache.length) {
+      renderAppPickerList();
+      if (inp) setTimeout(() => inp.focus(), 40);
+      return;
+    }
+    installedAppsLoading = true;
     document.getElementById("appPickerGrid").innerHTML = '<div class="metric-sub">Cargando programas instalados de tu laptop...</div>';
-    if (!installedAppsCache.length) {
-      try {
-        const r = await fetch("/api/deck/installed-apps?t=" + encodeURIComponent(T));
-        const d = await r.json();
-        installedAppsCache = Array.isArray(d.apps) ? d.apps : [];
-      } catch {
-        installedAppsCache = [];
-      }
+    try {
+      const r = await fetch("/api/deck/installed-apps?t=" + encodeURIComponent(T));
+      const d = await r.json();
+      installedAppsCache = Array.isArray(d.apps) ? d.apps : [];
+    } catch {
+      installedAppsCache = [];
+    } finally {
+      installedAppsLoading = false;
     }
     renderAppPickerList();
+    if (inp) setTimeout(() => inp.focus(), 40);
   }
 }
 
+function renderPickerIcon(app) {
+  if (app.iconDataUrl && app.iconDataUrl.length >= 1450) {
+    return renderAppVisual(app, 32);
+  }
+  const fallback = renderAppVisual(app, 32);
+  const src = "/api/deck/app-icon?t=" + encodeURIComponent(T) +
+    "&lnk=" + encodeURIComponent(app.lnkPath || "") +
+    "&target=" + encodeURIComponent(app.target || "");
+  return '<span style="position:relative;display:inline-flex;width:32px;height:32px;flex-shrink:0">' +
+    fallback +
+    '<img loading="lazy" src="' + src + '" alt="" style="position:absolute;inset:0;width:32px;height:32px;object-fit:contain;border-radius:8px;opacity:0;transition:opacity .15s" onload="this.style.opacity=1;if(this.previousElementSibling)this.previousElementSibling.style.opacity=0" onerror="this.remove()" />' +
+  '</span>';
+}
+
 function renderAppPickerList() {
+  const grid = document.getElementById("appPickerGrid");
+  if (installedAppsLoading && !installedAppsCache.length) {
+    grid.innerHTML = '<div class="metric-sub">Cargando programas instalados de tu laptop...</div>';
+    return;
+  }
   const q = (document.getElementById("appSearchInput")?.value || "").trim().toLowerCase();
   const filtered = installedAppsCache.filter((a) => !q || a.name.toLowerCase().includes(q)).slice(0, 36);
-  const grid = document.getElementById("appPickerGrid");
   if (!filtered.length) {
     grid.innerHTML = '<div class="metric-sub">No se encontraron apps con ese filtro.</div>';
     return;
   }
   grid.innerHTML = filtered.map((a, idx) =>
     '<div class="mkt-item">' +
-      '<div style="display:flex;align-items:center;gap:10px;min-width:0">' + renderAppVisual(a, 32) + '<div style="font-size:13.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(a.name) + '</div></div>' +
+      '<div style="display:flex;align-items:center;gap:10px;min-width:0">' + renderPickerIcon(a) + '<div style="font-size:13.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(a.name) + '</div></div>' +
       '<button class="chip on" style="justify-content:center" onclick="pinLaptopApp(' + idx + ')">+ Añadir a Consola</button>' +
     '</div>'
   ).join("");

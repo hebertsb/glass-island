@@ -1238,6 +1238,36 @@ app.whenReady().then(() => {
     }
   });
 
+  // Conector MCP directo para tu Web Hub de proyectos Open Source (permite a Nova publicar/editar sin escribir)
+  ipcMain.handle("island:hub-tool", async (_e, toolName, args = {}) => {
+    try {
+      const cfg = readConfigSafe();
+      const candidates = [
+        cfg?.webHubDir,
+        process.env.OPENDEV_HUB_DIR,
+        path.resolve(ROOT_DIR, "..", "opendev-lab-hub"),
+      ].filter(Boolean);
+      const hubDir = candidates.find((d) => fs.existsSync(path.join(d, "mcp", "hub_engine.mjs")));
+      if (!hubDir) {
+        return { ok: false, error: "No se encontró la carpeta opendev-lab-hub con mcp/hub_engine.mjs." };
+      }
+      const { pathToFileURL } = require("url");
+      const engineMod = await import(pathToFileURL(path.join(hubDir, "mcp", "hub_engine.mjs")).href);
+      const finalArgs = { ...(args || {}) };
+      if (toolName === "agregar_proyecto_desde_github" && (!finalArgs.repo_url || finalArgs.repo_url === "clipboard")) {
+        const clip = String(clipboard.readText() || "").trim();
+        const m = clip.match(/https?:\/\/github\.com\/[^\s]+/i);
+        if (!m) {
+          return { ok: false, error: "No encontré ningún link de GitHub en el portapapeles." };
+        }
+        finalArgs.repo_url = m[0];
+      }
+      return await engineMod.runHubTool(toolName, finalArgs, { mode: "local", hubDir });
+    } catch (err) {
+      return { ok: false, error: err?.message || "Error ejecutando conector MCP del Hub." };
+    }
+  });
+
   // Cierra la ventana activa (excluyendo GlassIsland) para "cierra esta ventana" / "cierra esto"
   ipcMain.handle("island:close-active-window", async () => {
     return await new Promise((resolve) => {

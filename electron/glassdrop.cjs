@@ -1015,6 +1015,33 @@ function createGlassDropServer({ getShelfFiles, onFileReceived, onClipReceived, 
             return;
           }
 
+          if (req.method === "GET" && parsed.pathname === "/api/deck/app-icon" && glassDeck) {
+            const lnk = parsed.searchParams.get("lnk") || "";
+            const tgt = parsed.searchParams.get("target") || "";
+            glassDeck
+              .resolveAppIcon(lnk, tgt)
+              .then((dataUrl) => {
+                const m = typeof dataUrl === "string" ? dataUrl.match(/^data:([^;]+);base64,(.+)$/) : null;
+                if (!m || m[2].length < 180) {
+                  res.writeHead(204, { "Cache-Control": "public, max-age=3600" });
+                  res.end();
+                  return;
+                }
+                const buf = Buffer.from(m[2], "base64");
+                res.writeHead(200, {
+                  "Content-Type": m[1] || "image/png",
+                  "Content-Length": buf.length,
+                  "Cache-Control": "public, max-age=86400",
+                });
+                res.end(buf);
+              })
+              .catch(() => {
+                res.writeHead(204);
+                res.end();
+              });
+            return;
+          }
+
           if (req.method === "GET" && parsed.pathname === "/api/deck/installed-apps" && glassDeck) {
             glassDeck
               .listLaptopApps()
