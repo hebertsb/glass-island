@@ -336,10 +336,11 @@ function normalizeDeckConfig(raw) {
                 ? a.defaultDisplay
                 : "auto",
               size: ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1",
+              slot: typeof a.slot === "number" && a.slot >= 0 && a.slot < 48 ? Math.floor(a.slot) : null,
               svgKey: brand,
             };
           })
-      : DEFAULT_DECK_APPS.map((a) => ({ ...a, size: "1x1" }));
+      : DEFAULT_DECK_APPS.map((a, idx) => ({ ...a, size: "1x1", slot: idx }));
 
   const customControls = Array.isArray(src.customControls)
     ? src.customControls
@@ -2421,7 +2422,7 @@ function buildGlassDeckHtml(token) {
 <html lang="es">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,interactive-widget=resizes-content" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
 <title>GlassDeck</title>
@@ -2812,17 +2813,34 @@ function buildGlassDeckHtml(token) {
   .hs-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
   .hs-fill { height: 100%; border-radius: 999px; transition: width .4s ease; }
 
-  /* Escalas y tamaños ajustables por app (estilo widget iOS/Android para tablet y celular) */
-  .deck-grid { grid-auto-flow: dense; }
-  .deck-grid.scale-sm { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 11px; }
-  .deck-grid.scale-md { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px; }
-  .deck-grid.scale-lg { grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 16px; }
-  .deck-grid.scale-lg .app-card { padding: 28px 14px 20px; min-height: 150px; }
-  .deck-grid.scale-lg .app-card span.nm { font-size: 14.5px; }
+  /* Canvas libre estilo Android/iOS para Apps: permite dejar huecos donde quieras */
+  .deck-canvas {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-auto-rows: minmax(110px, auto); gap: 14px; max-width: 1220px; margin: 0 auto;
+  }
+  .deck-canvas.scale-sm { grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: minmax(92px, auto); gap: 10px; }
+  .deck-canvas.scale-md { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(112px, auto); gap: 14px; }
+  .deck-canvas.scale-lg { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(145px, auto); gap: 16px; }
+  @media (max-width: 720px) {
+    .deck-canvas, .deck-canvas.scale-sm, .deck-canvas.scale-md { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(92px, auto); gap: 10px; }
+    .deck-canvas.scale-lg { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(118px, auto); gap: 12px; }
+  }
+  .deck-canvas.scale-lg .app-card span.nm { font-size: 14.5px; }
+  .empty-slot {
+    border-radius: 20px; min-height: 92px; border: 1.5px dashed transparent;
+    background: transparent; transition: all .15s ease;
+  }
+  .empty-slot.editing {
+    background: rgba(255, 255, 255, 0.045); border-color: rgba(148, 163, 184, 0.22);
+  }
+  .empty-slot.drop-target {
+    background: rgba(56, 189, 248, 0.22) !important; border: 2px dashed var(--cyan) !important;
+    transform: scale(1.03);
+  }
   .app-card { justify-content: center; }
-  .app-card.as-2x1 { grid-column: span 2; flex-direction: row; justify-content: flex-start; padding: 20px 22px; gap: 16px; }
+  .app-card.as-2x1 { grid-column: span 2; flex-direction: row; justify-content: flex-start; padding: 18px 20px; gap: 14px; }
   .app-card.as-2x1 span.nm { text-align: left; font-size: 15px; }
-  .app-card.as-2x2 { grid-column: span 2; grid-row: span 2; padding: 30px 18px; gap: 14px; min-height: 220px; }
+  .app-card.as-2x2 { grid-column: span 2; grid-row: span 2; padding: 26px 16px; gap: 12px; }
   .app-card.as-2x2 span.nm { font-size: 16px; }
 
   /* Escenas de 1 toque + Touchpad y Teclado inalámbrico */
@@ -3853,28 +3871,56 @@ function renderLaptopPages() {
     ).join("") +
   '</div></div>';
 
-  // Página 3: SOLO Apps y Juegos (tamaño por tarjeta + escala global para tablet/celular)
+  // Página 3: Canvas libre de Apps y Juegos (puedes ubicar cada app en cualquier casilla libre)
   const apps = state?.config?.apps || [];
   const aScale = state?.config?.appsScale || "md";
-  const baseIcoPx = aScale === "lg" ? 58 : aScale === "sm" ? 38 : 46;
-  const p3 = '<div class="page">' +
-    '<div class="deck-grid scale-' + aScale + '" id="consoleAppsGrid">' +
-      apps.map((a) => {
-        const disp = a.defaultDisplay === "auto" ? targetMonitor : a.defaultDisplay;
-        const badge = disp === "secondary" ? "M2" : "M1";
-        const aSize = ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1";
-        const icoPx = aSize === "2x2" ? baseIcoPx + 20 : aSize === "2x1" ? baseIcoPx + 8 : baseIcoPx;
-        const bKey = a.svgKey || "";
-        const st = BRAND_STYLE[bKey] || {};
-        const styleAttr = st.bg ? ' style="--tile-bg:' + st.bg + ';--tile-bd:' + st.bd + '"' : "";
-        const ico = renderAppVisual(a, icoPx);
-        const delBadge = appsEditMode ? '<span class="app-del-badge" data-del-app="' + a.id + '">✕</span>' : "";
-        return '<button class="app-card as-' + aSize + (appsEditMode ? " jiggle" : "") + '" data-app-id="' + a.id + '" data-app-disp="' + disp + '"' + styleAttr + '>' +
+  const baseIcoPx = aScale === "lg" ? 56 : aScale === "sm" ? 36 : 44;
+  const totalSlots = Math.max(24, apps.length + 8);
+  const slotMap = new Map();
+  const unslotted = [];
+  for (const a of apps) {
+    if (typeof a.slot === "number" && a.slot >= 0 && a.slot < totalSlots && !slotMap.has(a.slot)) {
+      slotMap.set(a.slot, a);
+    } else {
+      unslotted.push(a);
+    }
+  }
+  let nextFree = 0;
+  for (const a of unslotted) {
+    while (slotMap.has(nextFree)) nextFree += 1;
+    slotMap.set(nextFree, a);
+    a.slot = nextFree;
+    nextFree += 1;
+  }
+  const slotCells = [];
+  for (let s = 0; s < totalSlots; s += 1) {
+    const a = slotMap.get(s);
+    if (a) {
+      const disp = a.defaultDisplay === "auto" ? targetMonitor : a.defaultDisplay;
+      const badge = disp === "secondary" ? "M2" : "M1";
+      const aSize = ["1x1", "2x1", "2x2"].includes(a.size) ? a.size : "1x1";
+      const icoPx = aSize === "2x2" ? baseIcoPx + 20 : aSize === "2x1" ? baseIcoPx + 8 : baseIcoPx;
+      const bKey = a.svgKey || "";
+      const st = BRAND_STYLE[bKey] || {};
+      const styleAttr = st.bg ? ' style="--tile-bg:' + st.bg + ';--tile-bd:' + st.bd + '"' : "";
+      const ico = renderAppVisual(a, icoPx);
+      const delBadge = appsEditMode ? '<span class="app-del-badge" data-del-app="' + a.id + '">✕</span>' : "";
+      slotCells.push(
+        '<button class="app-card as-' + aSize + (appsEditMode ? " jiggle" : "") + '" data-app-id="' + a.id + '" data-slot="' + s + '" data-app-disp="' + disp + '"' + styleAttr + '>' +
           delBadge +
           '<span class="mon-badge">' + badge + '</span>' + ico +
           '<span class="nm">' + escHtml(a.name) + '</span>' +
-        '</button>';
-      }).join("") +
+        '</button>',
+      );
+    } else {
+      slotCells.push(
+        '<div class="empty-slot' + (appsEditMode ? " editing" : "") + '" data-slot="' + s + '"></div>',
+      );
+    }
+  }
+  const p3 = '<div class="page">' +
+    '<div class="deck-canvas scale-' + aScale + '" id="consoleAppsGrid">' +
+      slotCells.join("") +
     '</div>' +
   '</div>';
 
@@ -3900,10 +3946,26 @@ function renderLaptopPages() {
   // Página 5: Consola dedicada de Agentes IA
   const p5 = renderAgentConsolePage();
 
-  // Página 6: Touchpad y Teclado Inalámbrico
+  // Página 6: Teclado en Vivo (arriba, siempre visible sobre el teclado táctil) + Touchpad
   const p6 = '<div class="page"><div class="tpad-wrap">' +
+    '<div class="kbd-row">' +
+      '<input id="remoteKbdInput" class="kbd-input" type="text" autocomplete="off" autocorrect="off" placeholder="' + (liveTypingMode ? "Escribe aquí y aparece en vivo en tu PC..." : "Escribe texto y pulsa Enviar...") + '" oninput="handleLiveTyping(this)" onkeydown="handleRemoteKbdKeydown(event,this)" />' +
+      '<button class="chip ' + (liveTypingMode ? "on" : "") + '" id="btnLiveType" style="padding:10px 12px" onclick="toggleLiveTyping()">' + (liveTypingMode ? "⚡ En vivo" : "Enviar") + '</button>' +
+      (liveTypingMode ? '' : '<button class="chip on" style="padding:10px 14px" onclick="sendRemoteText()">↗</button>') +
+    '</div>' +
+    '<div class="kbd-keys">' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'enter\\')">↵ Enter</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'backspace\\')">⌫</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'space\\')">Espacio</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'tab\\')">⇥ Tab</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'esc\\')">Esc</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'up\\')">↑</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'down\\')">↓</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'left\\')">←</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'right\\')">→</button>' +
+    '</div>' +
     '<div class="tpad-surface" id="tpadSurface">' +
-      '<div style="font-size:28px;opacity:.75">🖱️</div>' +
+      '<div style="font-size:26px;opacity:.75">🖱️</div>' +
       '<div><strong>Touchpad inalámbrico</strong></div>' +
       '<div style="font-size:11px;opacity:.75">Arrastra para mover · Toca para clic · 2 dedos = clic derecho</div>' +
     '</div>' +
@@ -3912,21 +3974,6 @@ function renderLaptopPages() {
       '<button class="act-btn" onclick="sendTouchScroll(240)">↑</button>' +
       '<button class="act-btn" onclick="sendTouchScroll(-240)">↓</button>' +
       '<button class="act-btn" style="justify-content:center" onclick="sendTouchClick(\\'right\\')">Clic Der</button>' +
-    '</div>' +
-    '<div class="kbd-row">' +
-      '<input id="remoteKbdInput" class="kbd-input" type="text" placeholder="Escribe texto para enviar a la laptop..." onkeydown="if(event.key===\\'Enter\\'){event.preventDefault();sendRemoteText();}" />' +
-      '<button class="chip on" style="padding:11px 16px" onclick="sendRemoteText()">Enviar</button>' +
-    '</div>' +
-    '<div class="kbd-keys">' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'enter\\')">↵ Enter</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'backspace\\')">⌫ Borrar</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'space\\')">Espacio</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'tab\\')">⇥ Tab</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'esc\\')">Esc</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'up\\')">↑</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'down\\')">↓</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'left\\')">←</button>' +
-      '<button class="w-btn" onclick="sendRemoteKey(\\'right\\')">→</button>' +
     '</div>' +
   '</div></div>';
 
@@ -4152,7 +4199,7 @@ function attachConsoleAppHandlers() {
           mvEv.preventDefault();
           ghost.style.left = (mvEv.clientX - offsetX) + "px";
           ghost.style.top = (mvEv.clientY - offsetY) + "px";
-          const hit = document.elementFromPoint(mvEv.clientX, mvEv.clientY)?.closest(".app-card[data-app-id]");
+          const hit = document.elementFromPoint(mvEv.clientX, mvEv.clientY)?.closest("[data-slot]");
           if (hit !== lastTargetEl) {
             clearHighlight();
             if (hit && hit.getAttribute("data-app-id") !== dragId) {
@@ -4168,20 +4215,22 @@ function attachConsoleAppHandlers() {
           if (car) car.style.overflowX = "";
           ghost.remove();
           btn.classList.remove("dragging-app");
-          const hit = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest(".app-card[data-app-id]");
+          const hit = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest("[data-slot]");
           clearHighlight();
-          const targetId = hit?.getAttribute("data-app-id");
-          if (!targetId || targetId === dragId || !state?.config?.apps) return;
-          const apps = [...state.config.apps];
-          const fromIdx = apps.findIndex((a) => a.id === dragId);
-          const toIdx = apps.findIndex((a) => a.id === targetId);
-          if (fromIdx < 0 || toIdx < 0) return;
-          const [moved] = apps.splice(fromIdx, 1);
-          apps.splice(toIdx, 0, moved);
+          if (!hit || !state?.config?.apps) return;
+          const targetSlot = Number(hit.getAttribute("data-slot"));
+          const sourceSlot = Number(btn.getAttribute("data-slot"));
+          if (!Number.isFinite(targetSlot) || targetSlot === sourceSlot) return;
+          const apps = state.config.apps.map((a) => ({ ...a }));
+          const dragged = apps.find((a) => a.id === dragId);
+          if (!dragged) return;
+          const occupant = apps.find((a) => a.id !== dragId && a.slot === targetSlot);
+          dragged.slot = targetSlot;
+          if (occupant) occupant.slot = sourceSlot;
           if (navigator.vibrate) navigator.vibrate(25);
           state.config.apps = apps;
           render();
-          showToast("✓ Posición guardada");
+          showToast("✓ Ubicación guardada");
           saveConfig({ ...state.config, apps });
         };
         window.addEventListener("pointermove", onMove, { passive: false });
@@ -4821,6 +4870,68 @@ function fireInputAction(payload) {
 function sendTouchClick(button) { fireInputAction({ type: "touchpad_click", button }); }
 function sendTouchScroll(delta) { fireInputAction({ type: "touchpad_scroll", delta }); }
 function sendRemoteKey(key) { fireInputAction({ type: "keyboard_key", key }); }
+let liveTypingMode = true;
+let lastLiveKbdVal = "";
+
+// Ajusta el alto real de la pantalla en modo pantalla completa cuando sale el teclado táctil
+if (window.visualViewport) {
+  const syncViewportHeight = () => {
+    document.body.style.height = Math.round(window.visualViewport.height) + "px";
+  };
+  window.visualViewport.addEventListener("resize", syncViewportHeight);
+  window.visualViewport.addEventListener("scroll", syncViewportHeight);
+  syncViewportHeight();
+}
+
+function toggleLiveTyping() {
+  liveTypingMode = !liveTypingMode;
+  lastLiveKbdVal = "";
+  showToast(liveTypingMode ? "⚡ Teclado en vivo activado" : "Modo enviar por bloque");
+  render();
+}
+
+function handleLiveTyping(inp) {
+  if (!liveTypingMode) return;
+  const cur = inp.value || "";
+  if (cur.length > lastLiveKbdVal.length && cur.startsWith(lastLiveKbdVal)) {
+    const added = cur.slice(lastLiveKbdVal.length);
+    if (added) fireInputAction({ type: "keyboard_type", text: added });
+  } else if (cur.length < lastLiveKbdVal.length && lastLiveKbdVal.startsWith(cur)) {
+    const removed = lastLiveKbdVal.length - cur.length;
+    for (let i = 0; i < Math.min(removed, 8); i += 1) {
+      fireInputAction({ type: "keyboard_key", key: "backspace" });
+    }
+  } else if (cur !== lastLiveKbdVal) {
+    // Reemplazo por autocorrector del teclado móvil
+    let common = 0;
+    while (common < cur.length && common < lastLiveKbdVal.length && cur[common] === lastLiveKbdVal[common]) {
+      common += 1;
+    }
+    const delCount = lastLiveKbdVal.length - common;
+    for (let i = 0; i < Math.min(delCount, 12); i += 1) {
+      fireInputAction({ type: "keyboard_key", key: "backspace" });
+    }
+    const added = cur.slice(common);
+    if (added) fireInputAction({ type: "keyboard_type", text: added });
+  }
+  lastLiveKbdVal = cur;
+}
+
+function handleRemoteKbdKeydown(ev, inp) {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    if (liveTypingMode) {
+      fireInputAction({ type: "keyboard_key", key: "enter" });
+      inp.value = "";
+      lastLiveKbdVal = "";
+    } else {
+      sendRemoteText();
+    }
+  } else if (ev.key === "Backspace" && liveTypingMode && !inp.value) {
+    fireInputAction({ type: "keyboard_key", key: "backspace" });
+  }
+}
+
 function sendRemoteText() {
   const inp = document.getElementById("remoteKbdInput");
   if (!inp) return;
@@ -4828,6 +4939,7 @@ function sendRemoteText() {
   if (!text) return;
   fireInputAction({ type: "keyboard_type", text });
   inp.value = "";
+  lastLiveKbdVal = "";
   showToast("⌨️ Texto enviado");
 }
 
@@ -5002,7 +5114,7 @@ setInterval(() => {
   pollTick += 1;
   // En la pestaña Agentes (página 4) actualiza cada 1 segundo en vivo; en las demás cada 2 segundos
   if (currentPage !== 4 && pollTick % 2 !== 0) return;
-  if (!sessionTerminated && !editMode && !appsEditMode && !isUserTouching && Date.now() - lastScrollAt >= 1800 && document.activeElement?.id !== "agentPromptInput") {
+  if (!sessionTerminated && !editMode && !appsEditMode && !isUserTouching && Date.now() - lastScrollAt >= 1800 && document.activeElement?.id !== "agentPromptInput" && document.activeElement?.id !== "remoteKbdInput") {
     fetchState(false);
   }
 }, 1000);
