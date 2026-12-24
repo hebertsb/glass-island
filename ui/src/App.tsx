@@ -4138,12 +4138,12 @@ export default function App() {
 
               {activeTab === "customize" && (
                 <div className="settings-shell">
-                  {/* Barra horizontal de secciones: 1 clic sin scrollear hasta abajo */}
+                  {/* Barra horizontal de secciones limpia (sin saturar ni cortar pestañas) */}
                   <div className="settings-tabs" role="tablist">
                     {(
                       [
-                        ["nova", "🎙️ Nova & IA"],
-                        ["connections", "🔌 Conexiones"],
+                        ["nova", "🎙️ Nova"],
+                        ["connections", "🔌 Red"],
                         ["routines", "🧠 Rutinas"],
                         ["design", "🎨 Diseño"],
                         ["apps", `📱 Apps (${installedApps.length || "…"})`],
@@ -4163,22 +4163,6 @@ export default function App() {
                         {label}
                       </button>
                     ))}
-                    <button
-                      type="button"
-                      className="settings-tab"
-                      style={{
-                        marginLeft: "auto",
-                        background: "linear-gradient(135deg, rgba(245,158,11,0.22), rgba(234,179,8,0.14))",
-                        borderColor: "rgba(250,204,21,0.45)",
-                        color: "#fde68a",
-                      }}
-                      onClick={() => {
-                        void getBridge()?.launch("https://github.com/hebertsb/glass-island");
-                      }}
-                      title="GlassIsland es 100% Open Source — ¡apoya el proyecto dejándole una estrella en GitHub!"
-                    >
-                      ⭐ Apoyar en GitHub
-                    </button>
                   </div>
 
                   {/* SECCIÓN 1: NOVA, VOZ & CEREBRO IA HÍBRIDO */}
@@ -5348,7 +5332,24 @@ export default function App() {
                           ))}
                       </div>
 
-                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <button
+                          type="button"
+                          className="glass-btn"
+                          style={{
+                            padding: "4px 10px",
+                            fontSize: 10.5,
+                            color: "#fde68a",
+                            borderColor: "rgba(250,204,21,0.3)",
+                            background: "rgba(245,158,11,0.12)",
+                          }}
+                          onClick={() => {
+                            void getBridge()?.launch("https://github.com/hebertsb/glass-island");
+                          }}
+                          title="GlassIsland Open Source en GitHub"
+                        >
+                          ⭐ Apoyar en GitHub
+                        </button>
                         <button
                           type="button"
                           className="glass-btn"

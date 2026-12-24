@@ -13,6 +13,38 @@ const { createGlassMesh } = require("./glassmesh.cjs");
 // Permite reproducir el saludo de inicio y audio de N.O.V.A. sin requerir un clic previo del usuario
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
+// Protección anti-cierre / anti-crash: evita que excepciones aisladas cierren la isla
+function logRuntimeError(tag, err) {
+  try {
+    fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    const line = `[${new Date().toISOString()}] ${tag}: ${err?.stack || err}\n`;
+    fs.appendFileSync(path.join(CONFIG_DIR, "runtime.log"), line, "utf8");
+  } catch {
+    // ignore
+  }
+}
+
+process.on("uncaughtException", (err) => {
+  logRuntimeError("uncaughtException", err);
+});
+process.on("unhandledRejection", (reason) => {
+  logRuntimeError("unhandledRejection", reason);
+});
+
+// Evita instancias duplicadas que compitan por el puerto Wi-Fi (8765) o el micrófono
+const gotSingleLock = app.requestSingleInstanceLock();
+if (!gotSingleLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.showInactive();
+      win.setAlwaysOnTop(true, "screen-saver");
+    }
+  });
+}
+
 const GEMINI_HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 4 });
 
 const RESOURCES_BASE = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..");
@@ -274,6 +306,32 @@ function createWindow() {
   win.setAlwaysOnTop(true, "screen-saver");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.setIgnoreMouseEvents(true, { forward: true });
+
+  // Auto-recuperación si el renderer se cuelga o cae inesperadamente
+  win.webContents.on("render-process-gone", (_e, details) => {
+    logRuntimeError("render-process-gone", JSON.stringify(details || {}));
+    if (win && !win.isDestroyed()) {
+      setTimeout(() => {
+        if (win && !win.isDestroyed()) win.loadFile(DIST_INDEX).catch(() => {});
+      }, 600);
+    }
+  });
+  let unresponsiveTimer = null;
+  win.on("unresponsive", () => {
+    logRuntimeError("window-unresponsive", "Renderer unresponsive > 6s");
+    clearTimeout(unresponsiveTimer);
+    unresponsiveTimer = setTimeout(() => {
+      if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache();
+    }, 6000);
+  });
+  win.on("responsive", () => {
+    clearTimeout(unresponsiveTimer);
+  });
+  win.on("closed", () => {
+    clearTimeout(unresponsiveTimer);
+    win = null;
+  });
+
   win.loadFile(DIST_INDEX);
   ensureBridge();
   ensureVoiceDaemon();
