@@ -1,0 +1,61 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build GlassIsland Windows Installer (.exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies (root + UI)
+        run: |
+          npm ci
+          npm --prefix ui ci
+
+      - name: Verify Electron modules syntax
+        shell: pwsh
+        run: |
+          Get-ChildItem electron\*.cjs | ForEach-Object { node --check $_.FullName }
+
+      - name: Build UI & Windows NSIS Installer
+        run: npm run dist:win
+
+      - name: Upload Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassIsland-Windows-Installer
+          path: dist/*.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          name: "GlassIsland ${{ github.ref_name }}"
+          body: |
+            ## GlassIsland ${{ github.ref_name }} — Dynamic Island + GlassDeck para Windows
+
+            ### Novedades principales
+            - **GlassDeck táctil (Celular / Tablet)**: Widgets personalizables, Controles Rápidos (Monitores, Brillo, Wi-Fi, Bluetooth, Energía), Consola de Apps con iconos reales y carga instantánea, Ventanas abiertas, Consola de Agentes IA y **Touchpad + Teclado inalámbrico**.
+            - **Escenas de 1 toque**: Modo Programar, Estudio, Juego y Relax directo desde tu móvil.
+            - **Alertas con vibración y sonido** cuando terminan tus Agentes IA o llega una alerta de HomeSOC.
+            - **Instalador Windows `.exe`** listo para instalar con doble clic (sin Node ni terminal).
+          files: dist/*.exe

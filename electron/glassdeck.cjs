@@ -3,7 +3,91 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFile } = require("child_process");
+const { execFile, spawn } = require("child_process");
+
+// Helper persistente Win32 para Touchpad y Teclado inalámbrico (<2 ms de latencia)
+let inputHelperProc = null;
+function ensureInputHelper() {
+  if (inputHelperProc && !inputHelperProc.killed && inputHelperProc.exitCode === null) {
+    return inputHelperProc;
+  }
+  const ps = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class GDInput {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+}
+"@
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $parts = $line.Split(' ', 3)
+  $cmd = $parts[0]
+  try {
+    if ($cmd -eq 'M' -and $parts.Length -ge 3) {
+      $pt = New-Object GDInput+POINT
+      [GDInput]::GetCursorPos([ref]$pt) | Out-Null
+      [GDInput]::SetCursorPos($pt.X + [int]$parts[1], $pt.Y + [int]$parts[2]) | Out-Null
+    } elseif ($cmd -eq 'C' -and $parts.Length -ge 2) {
+      if ($parts[1] -eq 'left') {
+        [GDInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [GDInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+      } elseif ($parts[1] -eq 'dbl') {
+        [GDInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [GDInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 45
+        [GDInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [GDInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+      } elseif ($parts[1] -eq 'right') {
+        [GDInput]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+        [GDInput]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+      }
+    } elseif ($cmd -eq 'W' -and $parts.Length -ge 2) {
+      [GDInput]::mouse_event(0x0800, 0, 0, [int]$parts[1], [UIntPtr]::Zero)
+    } elseif ($cmd -eq 'K' -and $parts.Length -ge 2) {
+      [System.Windows.Forms.SendKeys]::SendWait($parts[1])
+    } elseif ($cmd -eq 'T' -and $parts.Length -ge 2) {
+      $txt = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[1]))
+      [System.Windows.Forms.Clipboard]::SetText($txt)
+      Start-Sleep -Milliseconds 25
+      [System.Windows.Forms.SendKeys]::SendWait('^v')
+    }
+  } catch {}
+}
+`;
+  try {
+    inputHelperProc = spawn(
+      "powershell.exe",
+      ["-STA", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+      { windowsHide: true, stdio: ["pipe", "ignore", "ignore"] },
+    );
+    inputHelperProc.on("exit", () => {
+      inputHelperProc = null;
+    });
+    inputHelperProc.on("error", () => {
+      inputHelperProc = null;
+    });
+  } catch {
+    inputHelperProc = null;
+  }
+  return inputHelperProc;
+}
+
+function sendInputHelperLine(line) {
+  const proc = ensureInputHelper();
+  if (!proc || !proc.stdin || proc.stdin.destroyed) return false;
+  try {
+    proc.stdin.write(line + "\n");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const WIDGET_CATALOG = [
   { id: "clock", icon: "🕒", title: "Reloj y Fecha", category: "Sistema", desc: "Hora grande con segundos y fecha actual", defaultSize: "2x1", defaultEnabled: true },
@@ -2174,6 +2258,73 @@ function createGlassDeckController(deps) {
       const res = await deps.quickControl?.(act);
       return { ok: Boolean(res?.ok ?? true), res };
     }
+    if (type === "touchpad_move") {
+      const dx = Math.max(-240, Math.min(240, Math.round(Number(body?.dx || 0))));
+      const dy = Math.max(-240, Math.min(240, Math.round(Number(body?.dy || 0))));
+      return { ok: sendInputHelperLine(`M ${dx} ${dy}`) };
+    }
+    if (type === "touchpad_click") {
+      const btn = ["left", "right", "dbl"].includes(body?.button) ? body.button : "left";
+      return { ok: sendInputHelperLine(`C ${btn}`) };
+    }
+    if (type === "touchpad_scroll") {
+      const delta = Math.max(-720, Math.min(720, Math.round(Number(body?.delta || 0))));
+      return { ok: sendInputHelperLine(`W ${delta}`) };
+    }
+    if (type === "keyboard_type") {
+      const txt = String(body?.text || "").slice(0, 600);
+      if (!txt) return { ok: false };
+      const b64 = Buffer.from(txt, "utf8").toString("base64");
+      return { ok: sendInputHelperLine(`T ${b64}`) };
+    }
+    if (type === "keyboard_key") {
+      const allowed = {
+        enter: "{ENTER}",
+        backspace: "{BACKSPACE}",
+        esc: "{ESC}",
+        tab: "{TAB}",
+        space: " ",
+        up: "{UP}",
+        down: "{DOWN}",
+        left: "{LEFT}",
+        right: "{RIGHT}",
+      };
+      const seq = allowed[String(body?.key || "").toLowerCase()];
+      if (!seq) return { ok: false };
+      return { ok: sendInputHelperLine(`K ${seq}`) };
+    }
+    if (type === "run_scene") {
+      const scene = String(body?.scene || "");
+      const launchByIds = async (ids) => {
+        for (const id of ids) {
+          const found = DEFAULT_DECK_APPS.find((a) => a.id === id);
+          if (found?.target) {
+            await deps.launchTarget?.(found.target).catch(() => {});
+          }
+        }
+      };
+      if (scene === "dev") {
+        await deps.setBrightness?.(75).catch(() => {});
+        await launchByIds(["vscode", "terminal"]);
+        return { ok: true, scene: "Modo Programar" };
+      }
+      if (scene === "study") {
+        await deps.setBrightness?.(82).catch(() => {});
+        await launchByIds(["chrome", "explorer"]);
+        return { ok: true, scene: "Modo Estudio" };
+      }
+      if (scene === "game") {
+        await deps.setBrightness?.(100).catch(() => {});
+        await sendWindowsHotkey("win_d");
+        return { ok: true, scene: "Modo Juego" };
+      }
+      if (scene === "relax") {
+        await deps.setBrightness?.(35).catch(() => {});
+        await launchByIds(["ytmusic"]);
+        return { ok: true, scene: "Modo Relax" };
+      }
+      return { ok: false, error: "unknown_scene" };
+    }
     if (type === "hotkey") {
       return await sendWindowsHotkey(String(body?.key || ""));
     }
@@ -2591,6 +2742,38 @@ function buildGlassDeckHtml(token) {
   .hs-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
   .hs-fill { height: 100%; border-radius: 999px; transition: width .4s ease; }
 
+  /* Escenas de 1 toque + Touchpad y Teclado inalámbrico */
+  .scenes-strip {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 10px; max-width: 1180px; margin: 0 auto 14px;
+  }
+  .scene-btn {
+    border: 1px solid var(--s-bd, var(--line)); background: var(--s-bg, var(--surface));
+    color: var(--text); border-radius: 16px; padding: 12px 14px; cursor: pointer;
+    display: flex; align-items: center; gap: 10px; text-align: left; transition: transform .13s ease;
+  }
+  .scene-btn:active { transform: scale(.96); }
+  .scene-ic { font-size: 22px; line-height: 1; flex-shrink: 0; }
+  .scene-nm { font-size: 13px; font-weight: 700; display: block; }
+  .scene-sub { font-size: 10.5px; color: var(--muted); display: block; }
+
+  .tpad-wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; height: 100%; }
+  .tpad-surface {
+    flex: 1; min-height: 190px; border-radius: 22px;
+    background: radial-gradient(circle at 50% 45%, rgba(56,189,248,0.11), rgba(15,23,42,0.88));
+    border: 1.5px solid rgba(56,189,248,0.28); touch-action: none; user-select: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    color: var(--muted); font-size: 12.5px; cursor: crosshair;
+  }
+  .tpad-btns { display: grid; grid-template-columns: 1fr auto auto 1fr; gap: 8px; }
+  .kbd-row { display: flex; gap: 8px; align-items: center; }
+  .kbd-input {
+    flex: 1; min-width: 0; padding: 11px 14px; border-radius: 14px;
+    border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text);
+    font-size: 13.5px; outline: none;
+  }
+  .kbd-keys { display: flex; flex-wrap: wrap; gap: 6px; }
+
   .pager { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 8px 12px 12px; flex-shrink: 0; flex-wrap: wrap; }
   .p-dot {
     border: 1px solid var(--line); background: rgba(255,255,255,.05); color: var(--muted);
@@ -2617,6 +2800,7 @@ function buildGlassDeckHtml(token) {
       <button class="chip" id="btnMarket" onclick="toggleMarket(true)">+ Widgets</button>
       <a class="chip" href="/go/${token}">📁 Archivos</a>
       <button class="chip" id="btnEdit">Editar</button>
+      <button class="chip" id="btnAlerts" onclick="toggleAlertsEnabled()" title="Alertas con vibración y sonido para Agentes IA y HomeSOC">🔔</button>
       <button class="chip" id="btnFs">⛶</button>
     </div>
   </header>
@@ -3541,7 +3725,14 @@ function renderLaptopPages() {
   const btNames = Array.isArray(bt.connectedNames) ? bt.connectedNames : [];
   const wfSub = wfOn ? (wf.ssid + (wf.signal ? " · " + wf.signal + "%" : "")) : "Desconectado · Mantén: redes";
   const btSub = !btOn ? "Apagado · Mantén: lista" : (btNames.length ? btNames[0] : "Encendido · Mantén: lista");
-  const p2 = '<div class="page"><div class="ctrl-grid">' +
+  const p2 = '<div class="page">' +
+    '<div class="scenes-strip">' +
+      '<button class="scene-btn" style="--s-bg:rgba(3,105,161,.22);--s-bd:rgba(56,189,248,.42)" onclick="runScene(\\'dev\\')"><span class="scene-ic">💻</span><span><span class="scene-nm">Modo Programar</span><span class="scene-sub">VS Code · Terminal · 75%</span></span></button>' +
+      '<button class="scene-btn" style="--s-bg:rgba(79,70,229,.22);--s-bd:rgba(129,140,248,.42)" onclick="runScene(\\'study\\')"><span class="scene-ic">📚</span><span><span class="scene-nm">Modo Estudio</span><span class="scene-sub">Chrome · Archivos · 82%</span></span></button>' +
+      '<button class="scene-btn" style="--s-bg:rgba(190,18,60,.22);--s-bd:rgba(251,113,133,.42)" onclick="runScene(\\'game\\')"><span class="scene-ic">🎮</span><span><span class="scene-nm">Modo Juego</span><span class="scene-sub">Brillo 100% · Limpiar</span></span></button>' +
+      '<button class="scene-btn" style="--s-bg:rgba(15,118,110,.22);--s-bd:rgba(45,212,191,.42)" onclick="runScene(\\'relax\\')"><span class="scene-ic">🌙</span><span><span class="scene-nm">Modo Relax</span><span class="scene-sub">YT Music · Brillo 35%</span></span></button>' +
+    '</div>' +
+    '<div class="ctrl-grid">' +
     '<button class="ctrl-tile" style="' + (targetMonitor === "primary" ? "--c-bg:rgba(56,189,248,.18);--c-bd:rgba(56,189,248,.6)" : "") + '" onclick="setTargetMonitor(\\'primary\\')"><span class="ci">💻</span><span>Monitor 1</span><span class="cs">Laptop</span></button>' +
     '<button class="ctrl-tile" style="' + (targetMonitor === "secondary" ? "--c-bg:rgba(56,189,248,.18);--c-bd:rgba(56,189,248,.6)" : "") + '" onclick="setTargetMonitor(\\'secondary\\')"><span class="ci">🖥️</span><span>Monitor 2</span><span class="cs">' + (displays.length < 2 ? "1 conectado" : "Externo") + '</span></button>' +
     '<button class="ctrl-tile" onclick="apiAction({type:\\'move_window\\',targetDisplay:targetMonitor})"><span class="ci">↗️</span><span>Mover ventana</span><span class="cs">Al destino elegido</span></button>' +
@@ -3599,7 +3790,37 @@ function renderLaptopPages() {
   // Página 5: Consola dedicada de Agentes IA
   const p5 = renderAgentConsolePage();
 
-  return [p1, p2, p3, p4, p5];
+  // Página 6: Touchpad y Teclado Inalámbrico
+  const p6 = '<div class="page"><div class="tpad-wrap">' +
+    '<div class="tpad-surface" id="tpadSurface">' +
+      '<div style="font-size:28px;opacity:.75">🖱️</div>' +
+      '<div><strong>Touchpad inalámbrico</strong></div>' +
+      '<div style="font-size:11px;opacity:.75">Arrastra para mover · Toca para clic · 2 dedos = clic derecho</div>' +
+    '</div>' +
+    '<div class="tpad-btns">' +
+      '<button class="act-btn" style="justify-content:center" onclick="sendTouchClick(\\'left\\')">Clic Izq</button>' +
+      '<button class="act-btn" onclick="sendTouchScroll(240)">↑</button>' +
+      '<button class="act-btn" onclick="sendTouchScroll(-240)">↓</button>' +
+      '<button class="act-btn" style="justify-content:center" onclick="sendTouchClick(\\'right\\')">Clic Der</button>' +
+    '</div>' +
+    '<div class="kbd-row">' +
+      '<input id="remoteKbdInput" class="kbd-input" type="text" placeholder="Escribe texto para enviar a la laptop..." onkeydown="if(event.key===\\'Enter\\'){event.preventDefault();sendRemoteText();}" />' +
+      '<button class="chip on" style="padding:11px 16px" onclick="sendRemoteText()">Enviar</button>' +
+    '</div>' +
+    '<div class="kbd-keys">' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'enter\\')">↵ Enter</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'backspace\\')">⌫ Borrar</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'space\\')">Espacio</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'tab\\')">⇥ Tab</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'esc\\')">Esc</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'up\\')">↑</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'down\\')">↓</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'left\\')">←</button>' +
+      '<button class="w-btn" onclick="sendRemoteKey(\\'right\\')">→</button>' +
+    '</div>' +
+  '</div></div>';
+
+  return [p1, p2, p3, p4, p5, p6];
 }
 
 let installedAppsCache = [];
@@ -4270,7 +4491,7 @@ function render() {
     ? [state.homesoc?.name || "Servidor"]
     : isPeer
       ? [activePeerObj?.name || "Otra PC"]
-      : ["Widgets", "Controles", "Apps", "Ventanas", "Agentes"];
+      : ["Widgets", "Controles", "Apps", "Ventanas", "Agentes", "Touchpad"];
   pager.innerHTML = pages.map((_, i) =>
     '<button class="p-dot ' + (i === currentPage ? "active" : "") + '" onclick="goPage(' + i + ')">' + (labels[i] || (i + 1)) + '</button>'
   ).join("");
@@ -4278,6 +4499,7 @@ function render() {
   attachTouchEditHandlers();
   attachConsoleAppHandlers();
   attachWirelessHoldHandlers();
+  attachTouchpadHandlers();
 }
 
 function goPage(i) {
@@ -4298,6 +4520,129 @@ document.getElementById("carousel").addEventListener("scroll", () => {
     syncTopBarByPage();
   }
 });
+
+let alertsEnabled = true;
+let prevAiRunningState = null;
+let prevAiNeedsApprovalState = false;
+let prevHsProblemsState = 0;
+
+function playAlertChime(urgent = false) {
+  if (!alertsEnabled) return;
+  try {
+    if (navigator.vibrate) navigator.vibrate(urgent ? [160, 70, 160, 70, 160] : [110, 50, 110]);
+  } catch {}
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = window.__gdAudioCtx || (window.__gdAudioCtx = new AudioCtx());
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const freqs = urgent ? [660, 880, 660] : [587.33, 880];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(f, now + idx * 0.12);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.12);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.12 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.12);
+      osc.stop(now + idx * 0.12 + 0.24);
+    });
+  } catch {}
+}
+
+function toggleAlertsEnabled() {
+  alertsEnabled = !alertsEnabled;
+  const btn = document.getElementById("btnAlerts");
+  if (btn) btn.textContent = alertsEnabled ? "🔔" : "🔕";
+  if (alertsEnabled) {
+    playAlertChime(false);
+    showToast("🔔 Alertas táctiles y de sonido activas");
+  } else {
+    showToast("🔕 Alertas silenciadas");
+  }
+}
+
+function runScene(sceneId) {
+  showToast("✨ Ejecutando escena...");
+  apiAction({ type: "run_scene", scene: sceneId });
+}
+
+function fireInputAction(payload) {
+  fetch("/api/deck/action?t=" + encodeURIComponent(T), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+function sendTouchClick(button) { fireInputAction({ type: "touchpad_click", button }); }
+function sendTouchScroll(delta) { fireInputAction({ type: "touchpad_scroll", delta }); }
+function sendRemoteKey(key) { fireInputAction({ type: "keyboard_key", key }); }
+function sendRemoteText() {
+  const inp = document.getElementById("remoteKbdInput");
+  if (!inp) return;
+  const text = inp.value;
+  if (!text) return;
+  fireInputAction({ type: "keyboard_type", text });
+  inp.value = "";
+  showToast("⌨️ Texto enviado");
+}
+
+function attachTouchpadHandlers() {
+  const pad = document.getElementById("tpadSurface");
+  if (!pad || pad.dataset.bound) return;
+  pad.dataset.bound = "1";
+  let lastX = 0, lastY = 0, startX = 0, startY = 0, downAt = 0, moved = false;
+  let pendingDx = 0, pendingDy = 0, flushTimer = null;
+  const activePointers = new Set();
+
+  const flushMove = () => {
+    flushTimer = null;
+    if (pendingDx || pendingDy) {
+      fireInputAction({ type: "touchpad_move", dx: Math.round(pendingDx * 1.9), dy: Math.round(pendingDy * 1.9) });
+      pendingDx = 0;
+      pendingDy = 0;
+    }
+  };
+
+  pad.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    activePointers.add(e.pointerId);
+    pad.setPointerCapture(e.pointerId);
+    lastX = startX = e.clientX;
+    lastY = startY = e.clientY;
+    downAt = Date.now();
+    moved = false;
+  });
+  pad.addEventListener("pointermove", (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    e.stopPropagation();
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    if (Math.abs(e.clientX - startX) > 5 || Math.abs(e.clientY - startY) > 5) moved = true;
+    if (activePointers.size >= 2) {
+      if (Math.abs(dy) > 2) sendTouchScroll(Math.round(dy * -14));
+      return;
+    }
+    pendingDx += dx;
+    pendingDy += dy;
+    if (!flushTimer) flushTimer = setTimeout(flushMove, 32);
+  });
+  const endPointer = (e) => {
+    const count = activePointers.size;
+    activePointers.delete(e.pointerId);
+    if (!moved && Date.now() - downAt < 260) {
+      sendTouchClick(count >= 2 ? "right" : "left");
+    }
+  };
+  pad.addEventListener("pointerup", endPointer);
+  pad.addEventListener("pointercancel", (e) => activePointers.delete(e.pointerId));
+}
 
 let lastSeenAiModel = "";
 let sessionTerminated = false;
@@ -4362,6 +4707,26 @@ async function fetchState(force = false) {
     const nextModel = String(nextState?.ai?.liveModel || "");
     const modelChanged = Boolean(nextModel && lastSeenAiModel && nextModel !== lastSeenAiModel);
     if (nextModel) lastSeenAiModel = nextModel;
+
+    // Alertas táctiles + sonido cuando termina un Agente IA, pide permiso o HomeSOC reporta problemas
+    const curAiRunning = Boolean(nextState?.ai?.liveRunning);
+    const curNeedsApp = Boolean(nextState?.ai?.needsApproval);
+    const curHsProbs = Number(nextState?.homesoc?.containersSummary?.conProblemas || 0);
+    if (prevAiRunningState === true && !curAiRunning) {
+      playAlertChime(false);
+      showToast("✓ " + (nextState?.ai?.liveAgent || "Agente IA") + " terminó su tarea");
+    } else if (!prevAiNeedsApprovalState && curNeedsApp) {
+      playAlertChime(true);
+      showToast("⚠️ " + (nextState?.ai?.liveAgent || "Agente IA") + " espera tu confirmación");
+    }
+    if (curHsProbs > prevHsProblemsState) {
+      playAlertChime(true);
+      showToast("🚨 HomeSOC: " + curHsProbs + " contenedor(es) con problemas");
+    }
+    prevAiRunningState = curAiRunning;
+    prevAiNeedsApprovalState = curNeedsApp;
+    prevHsProblemsState = curHsProbs;
+
     state = nextState;
     if (modelChanged) {
       showToast("✨ Modelo cambiado a " + nextModel);
